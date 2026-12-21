@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenCode config migrator</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="top">
+      <h1 class="brand">opencode<span class="brand-dim">.json</span> <span class="route"><b>V1</b><i aria-hidden="true">→</i><b>V2</b></span></h1>
+      <p class="lede">Converts a V1 config to the native V2 format, following the official migration guide.</p>
+    </header>
+
+    <main class="panes">
+      <section class="pane" aria-labelledby="src-title">
+        <div class="pane-head">
+          <h2 id="src-title">Your V1 config</h2>
+          <div class="actions">
+            <button id="btn-global" class="btn" hidden>Use global config</button>
+            <button id="btn-open" class="btn">Open file…</button>
+          </div>
+        </div>
+        <div class="editor">
+          <textarea
+            id="source"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
+            aria-label="V1 opencode.json contents"
+            placeholder="Paste your opencode.json, or drop a file here."
+          ></textarea>
+        </div>
+        <fieldset class="options">
+          <legend>Keep V1 behavior</legend>
+          <label class="opt">
+            <input type="checkbox" id="opt-external" checked />
+            <span>
+              <b>Ask before leaving the project</b>
+              <small>V1 prompts for paths outside the project, V2 allows them. Adds one <code>external_directory</code> rule.</small>
+            </span>
+          </label>
+          <label class="opt">
+            <input type="checkbox" id="opt-todo" />
+            <span>
+              <b>Keep the todo tool on</b>
+              <small>Off by default in V2. Sets the experimental <code>experimental.todo</code> flag, which may change.</small>
+            </span>
+          </label>
+        </fieldset>
+      </section>
+
+      <section class="pane" aria-labelledby="out-title">
+        <div class="pane-head">
+          <h2 id="out-title">Result</h2>
+          <div class="actions">
+            <button id="btn-copy" class="btn" disabled>Copy</button>
+            <button id="btn-save" class="btn primary" disabled>Save as…</button>
+          </div>
+        </div>
+        <div class="tabs" role="tablist" aria-label="Result views">
+          <button role="tab" id="tab-review" aria-controls="view-review" aria-selected="true">Review <span class="badge" id="badge-review" hidden></span></button>
+          <button role="tab" id="tab-result" aria-controls="view-result" aria-selected="false" tabindex="-1">V2 config</button>
+          <button role="tab" id="tab-diff" aria-controls="view-diff" aria-selected="false" tabindex="-1">Diff</button>
+        </div>
+        <div class="views">
+          <div id="view-review" role="tabpanel" aria-labelledby="tab-review" class="view"></div>
+          <div id="view-result" role="tabpanel" aria-labelledby="tab-result" class="view" hidden></div>
+          <div id="view-diff" role="tabpanel" aria-labelledby="tab-diff" class="view" hidden></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="status" id="status" role="status" aria-live="polite"></footer>
+    <div class="drop-veil" id="drop-veil" aria-hidden="true"><span>Drop to load</span></div>
+
+    <script src="./renderer.js"></script>
+  </body>
+</html>
