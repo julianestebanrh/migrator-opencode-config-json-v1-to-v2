@@ -1,5 +1,17 @@
 export type Obj = Record<string, unknown>;
 
+export type ValueSource = "v1" | "v2";
+export type ConflictChoices = ReadonlyMap<string, ValueSource>;
+
+export interface ValueConflict {
+  id: string;
+  path: readonly string[];
+  v1: unknown;
+  v2: unknown;
+  selected: ValueSource;
+  origin: string;
+}
+
 export interface MigrationOptions {
   /**
    * V1 asks before touching paths outside the project; V2 allows them by default.
@@ -50,6 +62,7 @@ export type MigrationResult =
       baseline: string;
       changes: Change[];
       notices: Notice[];
+      conflicts: ValueConflict[];
       /** True when the input had no V1-only syntax to convert. */
       alreadyCompatible: boolean;
     }

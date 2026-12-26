@@ -1,9 +1,10 @@
 import type { Obj } from "../types";
-import { Ctx, canonicalModelRef, fillMissing, isObj, isStr, joinVariant, mapEntries, mergeAliasedMap, rekey } from "../util";
+import { Ctx, canonicalModelRef, isObj, isStr, joinVariant, mapEntries, mergeAliasedMap, rekey } from "../util";
 import { convertPermissions, mergePermissionRules, type Rule } from "./permissions";
 
 function convertAgent(agent: unknown, ctx: Ctx, path: string, legacyMap: boolean, primaryByDefault = false): unknown {
   if (!isObj(agent)) return agent;
+  const target = ["agents", path.slice(path.indexOf(".") + 1)];
 
   const out: Obj = {};
   const notes: string[] = [];
@@ -25,6 +26,13 @@ function convertAgent(agent: unknown, ctx: Ctx, path: string, legacyMap: boolean
         if (!("steps" in agent)) out.steps = value;
         notes.push("maxSteps → steps");
         break;
+      case "system":
+      case "disabled":
+      case "steps": {
+        const alias = { system: "prompt", disabled: "disable", steps: "maxSteps" }[key];
+        out[key] = ctx.choose([...target, key], agent[alias], value, path);
+        break;
+      }
       case "model": {
         const model = legacyMap && isStr(value) ? canonicalModelRef(value) : value;
         const joined = joinVariant(model, agent.variant);
@@ -44,7 +52,9 @@ function convertAgent(agent: unknown, ctx: Ctx, path: string, legacyMap: boolean
         break;
       case "permissions":
         if (hasLegacyPermissions) {
-          out.permissions = Array.isArray(value) ? mergePermissionRules(getLegacyRules(), value) : getLegacyRules();
+          out.permissions = Array.isArray(value)
+            ? mergePermissionRules(getLegacyRules(), value, ctx, [...target, "permissions"], path)
+            : getLegacyRules();
         } else {
           out.permissions = value;
         }
@@ -72,14 +82,6 @@ function convertAgent(agent: unknown, ctx: Ctx, path: string, legacyMap: boolean
   }
   if (notes.length) ctx.change(path, "agents", [...new Set(notes)].join(", "));
   return out;
-}
-
-function mergeAgent(legacy: unknown, native: unknown): unknown {
-  const merged = fillMissing(legacy, native);
-  if (isObj(merged) && isObj(legacy) && isObj(native) && Array.isArray(legacy.permissions) && Array.isArray(native.permissions)) {
-    merged.permissions = mergePermissionRules(legacy.permissions, native.permissions);
-  }
-  return merged;
 }
 
 /** `agent` and the deprecated `mode` map become `agents`. */
@@ -114,6 +116,10 @@ export function migrateAgents(cfg: Obj, ctx: Ctx) {
 
   const source = hasAgent ? "agent" : "mode";
   if (hasAgent && hasMode) delete cfg.mode;
-  rekey(cfg, source, "agents", converted, mergeAliasedMap(ctx, "agents", mergeAgent));
+  rekey(cfg, source, "agents", converted, mergeAliasedMap(ctx, "agents", (v1, v2, path) =>
+    ctx.merge(path, v1, v2, "merge", (a, b, key) =>
+      key === "permissions" && Array.isArray(a) && Array.isArray(b)
+        ? mergePermissionRules(a, b, ctx, [...path, key])
+        : ctx.merge([...path, key], a, b))));
   ctx.change(source, "agents", `Renamed \`${source}\` → \`agents\`${hasAgent && hasMode ? " (merged with the deprecated `mode` map)" : ""}`);
 }

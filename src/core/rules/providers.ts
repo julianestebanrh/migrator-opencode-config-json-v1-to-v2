@@ -1,5 +1,5 @@
 import type { Obj } from "../types";
-import { Ctx, canonicalProviderId, fillList, fillMissing, isObj, isStr, mapEntries, mergeAliasedMap, mergeNamed, rekey } from "../util";
+import { Ctx, canonicalProviderId, fillList, fillMissing, isObj, isStr, mapEntries, mergeAliasedMap, rekey } from "../util";
 
 /** AI SDK packages get the `aisdk:` prefix in V2. */
 const AI_SDK_PACKAGE = /^@ai-sdk\/|ai-sdk-provider/;
@@ -38,14 +38,14 @@ function convertVariants(variants: unknown, ctx: Ctx, path: string): unknown {
   return out;
 }
 
-function convertCost(cost: unknown): unknown {
+function convertCost(cost: unknown, ctx: Ctx, target: readonly string[], origin: string): unknown {
   if (!isObj(cost) || !("cache_read" in cost || "cache_write" in cost)) return cost;
   const legacy: Obj = {};
   if ("cache_read" in cost) legacy.read = cost.cache_read;
   if ("cache_write" in cost) legacy.write = cost.cache_write;
   const firstAlias = Object.keys(cost).find((k) => k === "cache_read" || k === "cache_write");
   return mapEntries(cost, (key, value) => {
-    if (key === "cache") return [[key, fillMissing(legacy, value)]];
+    if (key === "cache") return [[key, ctx.merge([...target, key], legacy, value, origin)]];
     if (key === "cache_read" || key === "cache_write") {
       return key === firstAlias && !("cache" in cost) ? [["cache", legacy]] : [];
     }
@@ -53,7 +53,7 @@ function convertCost(cost: unknown): unknown {
   });
 }
 
-function convertModel(model: unknown, ctx: Ctx, path: string): unknown {
+function convertModel(model: unknown, ctx: Ctx, path: string, target: readonly string[]): unknown {
   if (!isObj(model)) return model;
   const out: Obj = {};
   const notes: string[] = [];
@@ -79,6 +79,14 @@ function convertModel(model: unknown, ctx: Ctx, path: string): unknown {
         if (!("releaseDate" in model)) out.releaseDate = value;
         notes.push("release_date → releaseDate");
         break;
+      case "modelID":
+      case "releaseDate":
+      case "disabled": {
+        const legacy = key === "modelID" ? model.id : key === "releaseDate" ? model.release_date
+          : model.status === "deprecated" ? true : undefined;
+        out[key] = ctx.choose([...target, key], legacy, value, path);
+        break;
+      }
       case "tool_call":
       case "modalities":
         if (!capabilitiesDone) {
@@ -89,7 +97,7 @@ function convertModel(model: unknown, ctx: Ctx, path: string): unknown {
         }
         break;
       case "capabilities":
-        out.capabilities = fillMissing(capabilities(), value);
+        out.capabilities = ctx.merge([...target, key], capabilities(), value, path);
         break;
       case "status":
         if (value === "deprecated") {
@@ -100,7 +108,7 @@ function convertModel(model: unknown, ctx: Ctx, path: string): unknown {
         }
         break;
       case "cost":
-        out.cost = convertCost(value);
+        out.cost = convertCost(value, ctx, [...target, key], path);
         if (out.cost !== value) notes.push("cost.cache_* → cost.cache");
         break;
       case "options":
@@ -108,7 +116,7 @@ function convertModel(model: unknown, ctx: Ctx, path: string): unknown {
         notes.push("options → settings");
         break;
       case "settings":
-        out.settings = fillMissing(model.options, value);
+        out.settings = ctx.merge([...target, key], model.options, value, path);
         break;
       case "variants":
         out.variants = convertVariants(value, ctx, `${path}.variants`);
@@ -141,7 +149,7 @@ function convertModel(model: unknown, ctx: Ctx, path: string): unknown {
   return out;
 }
 
-function convertProvider(provider: unknown, ctx: Ctx, path: string): unknown {
+function convertProvider(provider: unknown, ctx: Ctx, path: string, target: readonly string[]): unknown {
   if (!isObj(provider)) return provider;
 
   const settings: Obj = {};
@@ -167,6 +175,9 @@ function convertProvider(provider: unknown, ctx: Ctx, path: string): unknown {
         if (!("package" in provider)) out.package = convertPackage(value, ctx, `${path}.npm`);
         notes.push("npm → package");
         break;
+      case "package":
+        out.package = ctx.choose([...target, key], "npm" in provider ? convertPackage(provider.npm, ctx, `${path}.npm`) : undefined, value, path);
+        break;
       case "api":
       case "options":
         if (!requestDone) {
@@ -178,17 +189,17 @@ function convertProvider(provider: unknown, ctx: Ctx, path: string): unknown {
         }
         break;
       case "settings":
-        out.settings = fillMissing(settings, value);
+        out.settings = ctx.merge([...target, key], settings, value, path);
         break;
       case "headers":
-        out.headers = fillMissing(headers, value);
+        out.headers = ctx.merge([...target, key], headers, value, path);
         break;
       case "compatibility":
-        out.compatibility = fillMissing(compatibility, value);
+        out.compatibility = ctx.merge([...target, key], compatibility, value, path);
         break;
       case "models":
         out.models = isObj(value)
-          ? mapEntries(value, (id, m) => [[id, convertModel(m, ctx, `${path}.models.${id}`)]])
+          ? mapEntries(value, (id, m) => [[id, convertModel(m, ctx, `${path}.models.${id}`, [...target, "models", id])]])
           : value;
         break;
       case "id":
@@ -204,27 +215,25 @@ function convertProvider(provider: unknown, ctx: Ctx, path: string): unknown {
   return out;
 }
 
-function mergeModel(legacy: unknown, native: unknown): unknown {
-  const merged = fillMissing(legacy, native);
-  if (isObj(merged) && isObj(legacy) && isObj(native) && Array.isArray(legacy.variants) && Array.isArray(native.variants)) {
+function mergeModel(legacy: unknown, native: unknown, ctx: Ctx, path: readonly string[]): unknown {
+  return ctx.merge(path, legacy, native, "merge", (v1, v2, key) => {
+    if (key !== "variants" || !Array.isArray(v1) || !Array.isArray(v2)) return ctx.merge([...path, key], v1, v2);
     const id = (entry: unknown) => isObj(entry) && isStr(entry.id) ? entry.id : undefined;
-    merged.variants = fillList(legacy.variants, native.variants, id, fillMissing);
-  }
-  return merged;
+    return fillList(v1, v2, id, (a, b, name) =>
+      name === undefined ? fillMissing(a, b) : ctx.merge([...path, "variants", name], a, b));
+  });
 }
 
-function mergeProvider(legacy: unknown, native: unknown): unknown {
-  const merged = fillMissing(legacy, native);
-  if (isObj(merged) && isObj(legacy) && isObj(native) && isObj(legacy.models) && isObj(native.models)) {
-    merged.models = mergeNamed(legacy.models, native.models, mergeModel);
-  }
-  return merged;
+function mergeProvider(legacy: unknown, native: unknown, ctx: Ctx, path: readonly string[]): unknown {
+  return ctx.merge(path, legacy, native, "merge", (v1, v2, key) => key === "models"
+    ? ctx.merge([...path, key], v1, v2, "merge", (a, b, name) => mergeModel(a, b, ctx, [...path, key, name]))
+    : ctx.merge([...path, key], v1, v2));
 }
 
 /** `provider` becomes `providers`; request settings are split into `settings`, `headers` and `compatibility`. */
 export function migrateProviders(cfg: Obj, ctx: Ctx) {
   if (isObj(cfg.providers)) {
-    cfg.providers = mapEntries(cfg.providers, (id, p) => [[id, convertProvider(p, ctx, `providers.${id}`)]]);
+    cfg.providers = mapEntries(cfg.providers, (id, p) => [[id, convertProvider(p, ctx, `providers.${id}`, ["providers", id])]]);
   }
   if (!("provider" in cfg)) return;
   if (!isObj(cfg.provider)) {
@@ -244,8 +253,9 @@ export function migrateProviders(cfg: Obj, ctx: Ctx) {
         ctx.change(`provider.${id}`, "providers", `Provider ID \`${id}\` → \`${canonical}\``);
       }
     }
-    converted[target] = convertProvider(p, ctx, `provider.${id}`);
+    converted[target] = convertProvider(p, ctx, `provider.${id}`, ["providers", target]);
   }
-  rekey(cfg, "provider", "providers", converted, mergeAliasedMap(ctx, "providers", mergeProvider));
+  rekey(cfg, "provider", "providers", converted, mergeAliasedMap(ctx, "providers",
+    (v1, v2, path) => mergeProvider(v1, v2, ctx, path)));
   ctx.change("provider", "providers", "Renamed `provider` → `providers`");
 }

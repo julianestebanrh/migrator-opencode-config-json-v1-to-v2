@@ -1,6 +1,6 @@
 import { diffLines } from "../core/diff";
 import { migrateConfig } from "../core/migrate";
-import type { MigrationResult } from "../core/types";
+import type { MigrationResult, ValueSource } from "../core/types";
 import type { MigratorApi } from "../shared/ipc";
 
 declare global {
@@ -26,6 +26,9 @@ type ViewName = keyof typeof views;
 
 let sourcePath: string | undefined;
 let current: MigrationResult | null = null;
+let reviewedText = "";
+const choices = new Map<string, ValueSource>();
+type ChoiceFocus = { id: string; value: ValueSource };
 
 /* ---------- tiny DOM helpers ---------- */
 
@@ -94,8 +97,9 @@ function state(kind: "empty" | "ok" | "error", title: string, body?: string, det
   return box;
 }
 
-function renderReview(res: MigrationResult | null) {
+function renderReview(res: MigrationResult | null, focus?: ChoiceFocus) {
   const v = views.review;
+  const scroll = v.scrollTop;
   v.replaceChildren();
   badge.hidden = true;
 
@@ -132,6 +136,39 @@ function renderReview(res: MigrationResult | null) {
     );
   }
 
+  let focusTarget: HTMLInputElement | undefined;
+  if (res.conflicts.length) {
+    const list = el("div", { class: "conflict-list" });
+    for (const conflict of res.conflicts) {
+      const path = conflict.path.map(key => /^[\w-]+$/.test(key) ? key : JSON.stringify(key)).join(" › ");
+      const field = el("fieldset", { class: "conflict" }, el("legend", { text: path }));
+      const options = el("div", { class: "conflict-options" });
+      for (const value of ["v2", "v1"] as const) {
+        const radio = el("input");
+        radio.type = "radio";
+        radio.name = `conflict-${conflict.id}`;
+        radio.checked = conflict.selected === value;
+        if (focus?.id === conflict.id && focus.value === value) focusTarget = radio;
+        radio.addEventListener("change", () => {
+          if (!radio.checked || source.value !== reviewedText) return;
+          if (value === "v1") choices.set(conflict.id, value);
+          else choices.delete(conflict.id);
+          refresh({ id: conflict.id, value });
+        });
+        const choice = el("label", { class: "conflict-option" },
+          el("span", { class: "conflict-label" }, radio,
+            el("strong", { text: value === "v2" ? "Keep V2 value" : "Use V1 value" })),
+          el("pre", { text: JSON.stringify(conflict[value], null, 2) }),
+        );
+        options.append(choice);
+      }
+      field.append(options);
+      list.append(field);
+    }
+    v.append(el("section", { class: "group conflicts" }, el("h3", { text: "Choose conflicting values" }),
+      el("p", { text: "V2 values are selected by default. The V2 property stays the same. See Diff before saving." }), list));
+  }
+
   const group = (title: string, items: Array<{ path: string; message: string }>, kind: "warn" | "info") => {
     if (!items.length) return;
     const list = el("ul", { class: "items" });
@@ -146,6 +183,10 @@ function renderReview(res: MigrationResult | null) {
   group("Needs attention", warnings, "warn");
   if (!res.alreadyCompatible) group("Changes", res.changes, "info");
   group("Good to know", notes, "info");
+  if (focusTarget) {
+    v.scrollTop = scroll;
+    focusTarget.focus({ preventScroll: true });
+  }
 }
 
 function renderResult(res: MigrationResult | null) {
@@ -205,16 +246,18 @@ function setStatus(parts: Array<Node | string>, error = false) {
 
 /* ---------- migration ---------- */
 
-function refresh() {
+function refresh(focus?: ChoiceFocus) {
+  window.clearTimeout(timer);
   const text = source.value;
+  reviewedText = text;
   if (!text.trim()) {
     current = null;
     source.classList.remove("invalid");
   } else {
-    current = migrateConfig(text, { keepExternalDirectoryAsk: optExternal.checked, keepTodos: optTodo.checked });
+    current = migrateConfig(text, { keepExternalDirectoryAsk: optExternal.checked, keepTodos: optTodo.checked }, choices);
     source.classList.toggle("invalid", !current.ok);
   }
-  renderReview(current);
+  renderReview(current, focus);
   renderResult(current);
   renderDiff(current);
 
@@ -242,6 +285,7 @@ const schedule = () => {
 /* ---------- file loading ---------- */
 
 function load(text: string, path?: string, name?: string) {
+  choices.clear();
   source.value = text;
   sourcePath = path;
   refresh();
@@ -326,8 +370,13 @@ btnSave.addEventListener("click", async () => {
   });
 });
 
-source.addEventListener("input", schedule);
-optExternal.addEventListener("change", refresh);
-optTodo.addEventListener("change", refresh);
+source.addEventListener("input", () => {
+  choices.clear();
+  btnCopy.disabled = true;
+  btnSave.disabled = true;
+  schedule();
+});
+optExternal.addEventListener("change", () => refresh());
+optTodo.addEventListener("change", () => refresh());
 
 refresh();

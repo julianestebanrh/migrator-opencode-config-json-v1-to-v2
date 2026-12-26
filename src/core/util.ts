@@ -1,4 +1,4 @@
-import type { Change, MigrationOptions, Notice, Obj } from "./types";
+import type { Change, MigrationOptions, Notice, Obj, ValueConflict } from "./types";
 
 export const isObj = (v: unknown): v is Obj =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -9,7 +9,30 @@ export const isStr = (v: unknown): v is string => typeof v === "string";
 export class Ctx {
   readonly changes: Change[] = [];
   readonly notices: Notice[] = [];
-  constructor(readonly opts: MigrationOptions) {}
+  private readonly byPath = new Map<string, ValueConflict>();
+  constructor(readonly opts: MigrationOptions, private readonly overrides?: ReadonlyMap<string, unknown>) {}
+
+  get conflicts(): ValueConflict[] {
+    return [...this.byPath.values()];
+  }
+
+  choose(path: readonly string[], v1: unknown, v2: unknown, origin = "merge"): unknown {
+    // Values are already in V2 syntax; never swap an object or list for another shape.
+    if (v1 === undefined || v2 === undefined || isObj(v1) !== isObj(v2) ||
+        Array.isArray(v1) !== Array.isArray(v2)) return v2;
+    const id = JSON.stringify(path);
+    if (this.overrides?.has(id)) return this.overrides.get(id);
+    if (!sameValue(v1, v2) && !this.overrides) this.byPath.set(id, { id, path, v1, v2, selected: "v2", origin });
+    return v2;
+  }
+
+  merge(
+    path: readonly string[], v1: unknown, v2: unknown, origin = "merge",
+    field = (a: unknown, b: unknown, key: string) => this.merge([...path, key], a, b, origin),
+  ): unknown {
+    if (!isObj(v1) || !isObj(v2)) return this.choose(path, v1, v2, origin);
+    return mergeNamed(v1, v2, field);
+  }
 
   change(path: string, rule: string, message: string) {
     this.changes.push({ path, rule, message });
@@ -20,6 +43,14 @@ export class Ctx {
   info(path: string, code: string, message: string) {
     this.notices.push({ path, severity: "info", code, message });
   }
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => sameValue(x, b[i]));
+  if (!isObj(a) || !isObj(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && sameValue(a[k], b[k]));
 }
 
 export const join = (parent: string, key: string) => (parent ? `${parent}.${key}` : key);
@@ -42,10 +73,13 @@ export function mergeNamed(
   ]);
 }
 
-export function mergeAliasedMap(ctx: Ctx, path: string, merge = fillMissing) {
+export function mergeAliasedMap(
+  ctx: Ctx, path: string,
+  merge = (v1: unknown, v2: unknown, target: readonly string[]) => ctx.merge(target, v1, v2),
+) {
   return (legacy: unknown, native: unknown) => mergeNamed(legacy, native, (v1, v2, name) => {
-    ctx.warn(join(path, name), "v1-v2-conflict", "Defined in both V1 and V2; native values win and missing fields are filled from V1.");
-    return merge(v1, v2);
+    ctx.warn(join(path, name), "v1-v2-conflict", "Defined in both V1 and V2; missing fields are filled from V1.");
+    return merge(v1, v2, [path, name]);
   });
 }
 
@@ -54,7 +88,7 @@ export function fillList(
   legacy: unknown[],
   native: unknown[],
   identity: (entry: unknown) => string | undefined,
-  merge: (legacy: unknown, native: unknown) => unknown,
+  merge: (legacy: unknown, native: unknown, id?: string) => unknown,
 ): unknown[] {
   const missing = new Map<string | symbol, unknown>();
   for (const entry of legacy) {
@@ -66,7 +100,7 @@ export function fillList(
     const entry = native[i];
     const id = identity(entry);
     if (id === undefined || !missing.has(id)) continue;
-    entries[i] = merge(missing.get(id), entry);
+    entries[i] = merge(missing.get(id), entry, id);
     missing.delete(id);
   }
   return [...entries, ...missing.values()];

@@ -134,6 +134,16 @@ textarea.invalid { box-shadow: inset 3px 0 0 var(--del); }
 .item.warn .where { color: var(--warn); }
 .item.warn code.inline { background: color-mix(in srgb, var(--warn-line) 45%, transparent); }
 .item p { margin: 0; }
+.conflicts > p { margin: 0 0 12px; color: var(--ink-2); }
+.conflict-list { display: grid; gap: 12px; }
+.conflict { min-width: 0; margin: 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.conflict legend { padding: 0 6px; font: 12px/1.4 var(--mono); overflow-wrap: anywhere; }
+.conflict-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.conflict-option { display: block; min-width: 0; padding: 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--sunk); cursor: pointer; }
+.conflict-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.conflict-label { display: flex; gap: 6px; align-items: center; }
+.conflict-label input { accent-color: var(--accent); }
+.conflict-option pre { margin: 6px 0 0; padding: 6px; max-height: 9em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel); }
 
 .chip { display: inline-block; padding: 0 6px; border-radius: 5px; font: 12px/1.6 var(--mono); }
 .chip.old { background: var(--del-bg); color: var(--del); text-decoration: line-through; text-decoration-thickness: 1px; }

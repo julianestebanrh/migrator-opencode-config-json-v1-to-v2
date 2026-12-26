@@ -13,7 +13,7 @@ import {
   migrateSkills,
   migrateTopLevel,
 } from "./rules/simple";
-import { DEFAULT_OPTIONS, type MigrationOptions, type MigrationResult, type Obj, type ParseIssue } from "./types";
+import { DEFAULT_OPTIONS, type ConflictChoices, type MigrationOptions, type MigrationResult, type Obj, type ParseIssue } from "./types";
 import { Ctx, deepClone, isObj } from "./util";
 
 const stringify = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
@@ -38,7 +38,7 @@ function hasComments(text: string): boolean {
  *
  * The function is pure and idempotent: V2 output migrates to itself with no changes.
  */
-export function migrateConfig(text: string, options: Partial<MigrationOptions> = {}): MigrationResult {
+export function migrateConfig(text: string, options: Partial<MigrationOptions> = {}, choices?: ConflictChoices): MigrationResult {
   const opts = { ...DEFAULT_OPTIONS, ...options };
   const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 
@@ -58,20 +58,17 @@ export function migrateConfig(text: string, options: Partial<MigrationOptions> =
   }
 
   const baseline = stringify(parsed);
-  const cfg = deepClone(parsed) as Obj;
-  const ctx = new Ctx(opts);
-
-  migrateRenames(cfg, ctx);
-  migrateTopLevelPermissions(cfg, ctx);
-  migrateAgents(cfg, ctx);
-  migrateCommands(cfg, ctx);
-  migrateMcp(cfg, ctx);
-  migrateProviders(cfg, ctx);
-  migrateSkills(cfg, ctx);
-  migratePlugins(cfg, ctx);
-  migrateCompaction(cfg, ctx);
-  migrateTopLevel(cfg, ctx);
-  cleanExperimental(cfg, ctx);
+  const defaults = convert(parsed, opts);
+  const conflicts = defaults.ctx.conflicts;
+  const overrides = new Map<string, unknown>();
+  for (const conflict of conflicts) {
+    if (choices?.get(conflict.id) !== "v1") continue;
+    conflict.selected = "v1";
+    overrides.set(conflict.id, conflict.v1);
+  }
+  // Discover the choices without overrides so a selection cannot change either
+  // value shown in Review or introduce a new, cumulative conversion.
+  const { cfg, ctx } = overrides.size ? convert(parsed, opts, overrides) : defaults;
 
   // Field removals only produce warnings, so detect a migration by comparing against the baseline.
   const migrated = stringify(cfg) !== baseline;
@@ -88,8 +85,26 @@ export function migrateConfig(text: string, options: Partial<MigrationOptions> =
     baseline,
     changes: ctx.changes,
     notices: ctx.notices,
+    conflicts,
     alreadyCompatible: !migrated,
   };
+}
+
+function convert(parsed: Obj, opts: MigrationOptions, overrides?: ReadonlyMap<string, unknown>) {
+  const cfg = deepClone(parsed);
+  const ctx = new Ctx(opts, overrides);
+  migrateRenames(cfg, ctx);
+  migrateTopLevelPermissions(cfg, ctx);
+  migrateAgents(cfg, ctx);
+  migrateCommands(cfg, ctx);
+  migrateMcp(cfg, ctx);
+  migrateProviders(cfg, ctx);
+  migrateSkills(cfg, ctx);
+  migratePlugins(cfg, ctx);
+  migrateCompaction(cfg, ctx);
+  migrateTopLevel(cfg, ctx);
+  cleanExperimental(cfg, ctx);
+  return { cfg, ctx };
 }
 
 /** Optional rules that keep V1 runtime behavior where V2 changed its defaults. */

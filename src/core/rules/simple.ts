@@ -10,7 +10,7 @@ export function migrateRenames(cfg: Obj, ctx: Ctx) {
   ];
   for (const [from, to] of renames) {
     if (!(from in cfg)) continue;
-    rekey(cfg, from, to, cfg[from], fillMissing);
+    rekey(cfg, from, to, cfg[from], (v1, v2) => ctx.merge([to], v1, v2));
     ctx.change(from, to, `Renamed \`${from}\` → \`${to}\``);
   }
 }
@@ -53,9 +53,10 @@ export function migratePlugins(cfg: Obj, ctx: Ctx) {
   rekey(cfg, "plugin", "plugins", converted, (conv, existing) => {
     if (!Array.isArray(existing)) return conv;
     const pkg = (entry: unknown) => isStr(entry) ? entry : isObj(entry) && isStr(entry.package) ? entry.package : undefined;
-    return fillList(converted, existing, pkg, (legacy, native) => {
+    return fillList(converted, existing, pkg, (legacy, native, id) => {
       // A package string is just the shorthand with no option keys of its own.
-      return isStr(native) && isObj(legacy) ? legacy : fillMissing(legacy, native);
+      if (isStr(native) && isObj(legacy)) return legacy;
+      return id === undefined ? fillMissing(legacy, native) : ctx.merge(["plugins", id], legacy, native);
     });
   });
   ctx.change("plugin", "plugins", "Renamed `plugin` → `plugins`");
@@ -83,11 +84,14 @@ export function migrateCompaction(cfg: Obj, ctx: Ctx) {
         ctx.change("compaction.preserve_recent_tokens", "compaction", "Moved to `compaction.keep.tokens`");
         break;
       case "keep":
-        out.keep = "preserve_recent_tokens" in c ? fillMissing({ tokens: c.preserve_recent_tokens }, v) : v;
+        out.keep = "preserve_recent_tokens" in c ? ctx.merge(["compaction", "keep"], { tokens: c.preserve_recent_tokens }, v) : v;
         break;
       case "reserved":
         if (!("buffer" in c)) out.buffer = v;
         ctx.change("compaction.reserved", "compaction", "Renamed to `compaction.buffer`");
+        break;
+      case "buffer":
+        out.buffer = ctx.choose(["compaction", "buffer"], c.reserved, v);
         break;
       case "tail_turns":
       case "prune":
@@ -104,7 +108,9 @@ export function migrateCompaction(cfg: Obj, ctx: Ctx) {
 export function migrateTopLevel(cfg: Obj, ctx: Ctx) {
   if ("autoshare" in cfg) {
     const auto = cfg.autoshare === true;
-    if (!("share" in cfg) && auto) rekey(cfg, "autoshare", "share", "auto");
+    if ("share" in cfg && typeof cfg.autoshare === "boolean") {
+      rekey(cfg, "autoshare", "share", auto ? "auto" : "manual", (v1, v2) => ctx.choose(["share"], v1, v2));
+    } else if (!("share" in cfg) && auto) rekey(cfg, "autoshare", "share", "auto");
     else delete cfg.autoshare;
     ctx.change("autoshare", "share", auto ? "`autoshare: true` → `share: \"auto\"`" : "Removed `autoshare` (the default is manual sharing)");
   }
@@ -115,7 +121,7 @@ export function migrateTopLevel(cfg: Obj, ctx: Ctx) {
     if (mapped === undefined) {
       ctx.warn("autoupdate", "invalid", "Unrecognized value; it was left unchanged.");
     } else {
-      rekey(cfg, "autoupdate", "update", mapped);
+      rekey(cfg, "autoupdate", "update", mapped, (v1, v2) => ctx.choose(["update"], v1, v2));
       ctx.change("autoupdate", "update", `\`autoupdate: ${JSON.stringify(v)}\` → \`update: "${mapped}"\``);
     }
   }
@@ -131,7 +137,9 @@ export function migrateTopLevel(cfg: Obj, ctx: Ctx) {
 
   if ("subagent_depth" in cfg) {
     const exp: Obj = isObj(cfg.experimental) ? cfg.experimental : {};
-    if (!("subagent_depth" in exp)) exp.subagent_depth = cfg.subagent_depth;
+    exp.subagent_depth = "subagent_depth" in exp
+      ? ctx.choose(["experimental", "subagent_depth"], cfg.subagent_depth, exp.subagent_depth)
+      : cfg.subagent_depth;
     cfg.experimental = exp;
     delete cfg.subagent_depth;
     ctx.change("subagent_depth", "experimental", "Moved to `experimental.subagent_depth`");
@@ -141,7 +149,8 @@ export function migrateTopLevel(cfg: Obj, ctx: Ctx) {
     if (isStr(cfg.small_model)) {
       const agents: Obj = isObj(cfg.agents) ? cfg.agents : {};
       const title: Obj = isObj(agents.title) ? agents.title : {};
-      if (!("model" in title)) title.model = canonicalModelRef(cfg.small_model);
+      const legacy = canonicalModelRef(cfg.small_model);
+      title.model = "model" in title ? ctx.choose(["agents", "title", "model"], legacy, title.model, "small_model") : legacy;
       agents.title = title;
       rekey(cfg, "small_model", "agents", agents, (conv, existing) => ({ ...(existing as Obj), ...(conv as Obj) }));
       ctx.change("small_model", "agents", "Moved to `agents.title.model`");

@@ -20,6 +20,7 @@ const ACTION_MAP: Record<string, string> = {
 const UNSUPPORTED_ACTIONS = new Set(["doom_loop", "lsp"]);
 
 const EFFECTS = new Set(["allow", "deny", "ask"]);
+const selector = (rule: Rule) => JSON.stringify([rule.action, rule.resource]);
 
 export const mapAction = (name: string): string => Object.hasOwn(ACTION_MAP, name) ? ACTION_MAP[name] : name;
 
@@ -98,7 +99,6 @@ export const isRule = (v: unknown): v is Rule =>
 function unshadowedRules<T>(earlier: T[], later: unknown[]): T[] {
   // V1 actions were converted before this point. Do not interpret a native
   // action as a V1 alias: V2 can treat those names as distinct actions.
-  const selector = (rule: Rule) => JSON.stringify([rule.action, rule.resource]);
   const seen = new Map<string, boolean>();
   const record = (rule: Rule, key = selector(rule)) => {
     // A wildcard allow cannot cover explicit-only actions such as artifact_publish.
@@ -121,9 +121,22 @@ function unshadowedRules<T>(earlier: T[], later: unknown[]): T[] {
   return kept.reverse();
 }
 
-export function mergePermissionRules(legacy: unknown[], native: unknown[]): unknown[] {
+export function mergePermissionRules(
+  legacy: unknown[], native: unknown[], ctx: Ctx, path: readonly string[], origin = "merge",
+): unknown[] {
+  const earlier = new Map(legacy.filter(isRule).map(rule => [selector(rule), rule]));
+  const last = new Map<string, number>();
+  native.forEach((rule, index) => { if (isRule(rule)) last.set(selector(rule), index); });
+  const resolved = native.map((rule, index) => {
+    if (!isRule(rule)) return rule;
+    const key = selector(rule);
+    const v1 = earlier.get(key);
+    if (!v1 || last.get(key) !== index) return rule;
+    const effect = ctx.choose([...path, rule.action, rule.resource, "effect"], v1.effect, rule.effect, origin);
+    return effect === rule.effect ? rule : { ...rule, effect };
+  });
   // OpenCode uses the last matching rule. All native rules retain that precedence.
-  return [...unshadowedRules(legacy, native), ...native];
+  return [...unshadowedRules(legacy, resolved), ...resolved];
 }
 
 /** A per-path exception does not replace the fallback for other directories. */
@@ -147,7 +160,8 @@ export function migrateTopLevelPermissions(cfg: Obj, ctx: Ctx) {
     ctx.change(first, "permissions", `Removed empty \`${first}\``);
     return;
   }
-  rekey(cfg, first, "permissions", rules, (_, native) => Array.isArray(native) ? mergePermissionRules(rules, native) : rules);
+  rekey(cfg, first, "permissions", rules, (_, native) =>
+    Array.isArray(native) ? mergePermissionRules(rules, native, ctx, ["permissions"]) : rules);
   ctx.change(
     first,
     "permissions",

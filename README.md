@@ -45,6 +45,7 @@ Behavior-preserving options (on the left pane, only applied when the file actual
 
 - **Idempotent.** Migrating the output again changes nothing, and a config that already works in V2 is reported as such.
 - **Mixed configs.** The migrator converts legacy fields, then fills gaps in the matching V2 objects. When both versions set the same value, the V2 setting wins regardless of key order. Unrelated settings stay in place.
+- **Value choices.** In Review, compare conflicting values after conversion and choose V1 or V2 for each property. V2 is selected by default; selecting V1 still uses the V2 property name. The V2 config and Diff tabs update before saving. For ordered permissions, you choose the effect of a matching action and resource, not the rule order.
 - **Ordered permissions.** Tool defaults come first, then explicit V1 rules, then the V2 rules in their original order. A legacy rule is removed only when a later rule with the same action and resource covers every match. A wildcard allow does not always replace an earlier denial. This applies to global and per-agent rules.
 - **Lists with IDs.** Plugins and model variants are merged by package and variant ID, respectively. For other lists, an existing native list is kept unless the migration has a specific rule for that list.
 - **MCP transport conflicts.** If versions disagree on a server's transport, the native transport is kept. Only shared settings such as timeouts can be carried over, and the review shows a warning.
