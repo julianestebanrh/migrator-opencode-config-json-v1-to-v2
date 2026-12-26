@@ -38,14 +38,14 @@ Fields that keep the same shape (`model`, `shell`, `watcher`, `formatter`, `inst
 
 Behavior-preserving options (on the left pane, only applied when the file actually needed migrating):
 
-- **Ask before leaving the project** prepends `external_directory: ask`. V1 asks, V2 allows by default.
+- **Ask before leaving the project** prepends an `external_directory: ask` fallback unless there is already an all-paths rule. Later per-path exceptions still apply. V1 asks, V2 allows by default.
 - **Keep the todo tool on** sets the experimental `experimental.todo` flag (off by default in V2).
 
 ## Guarantees and limits
 
 - **Idempotent.** Migrating the output again changes nothing, and a config that already works in V2 is reported as such.
 - **Mixed configs.** The migrator converts legacy fields, then fills gaps in the matching V2 objects. When both versions set the same value, the V2 setting wins regardless of key order. Unrelated settings stay in place.
-- **Ordered permissions.** A native rule replaces legacy rules with the same action and resource. Distinct legacy rules go before the native rules, which keep their order and still win when patterns overlap. This applies to global and per-agent rules.
+- **Ordered permissions.** Tool defaults come first, then explicit V1 rules, then the V2 rules in their original order. A legacy rule is removed only when a later rule with the same action and resource covers every match. A wildcard allow does not always replace an earlier denial. This applies to global and per-agent rules.
 - **Lists with IDs.** Plugins and model variants are merged by package and variant ID, respectively. For other lists, an existing native list is kept unless the migration has a specific rule for that list.
 - **MCP transport conflicts.** If versions disagree on a server's transport, the native transport is kept. Only shared settings such as timeouts can be carried over, and the review shows a warning.
 - **Comments are not preserved.** Input may be JSONC (comments, trailing commas); output is plain JSON. The app warns when comments were dropped.

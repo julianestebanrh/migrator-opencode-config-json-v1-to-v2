@@ -25,9 +25,8 @@ export const mapAction = (name: string): string => Object.hasOwn(ACTION_MAP, nam
 
 /**
  * Converts V1 `permission` (effects grouped by tool) and `tools` (boolean per tool)
- * into one ordered V2 rule list. `permission` rules come first; a `tools` entry is
- * appended only when `permission` does not already decide that action, because an
- * explicit `permission` entry wins over `tools` in V1.
+ * into one ordered V2 rule list. OpenCode V2 loads `tools` defaults before
+ * explicit `permission` rules, which can override them for matching resources.
  */
 export function convertPermissions(
   input: { tools?: unknown; permission?: unknown },
@@ -61,16 +60,16 @@ export function convertPermissions(
     ctx.warn(join(path, "tools"), "tools-invalid", "`tools` is not an object; it was skipped.");
     return rules;
   }
-  const decided = new Set(rules.map((r) => r.action));
+  const defaults: Rule[] = [];
   for (const [name, enabled] of Object.entries(input.tools)) {
     const tp = join(path, `tools.${name}`);
     if (typeof enabled !== "boolean") {
       ctx.warn(tp, "tools-invalid", "Expected a boolean; entry skipped.");
-    } else if (!decided.has(mapAction(name))) {
-      pushRule(rules, name, "*", enabled ? "allow" : "deny", ctx, tp);
+    } else {
+      pushRule(defaults, name, "*", enabled ? "allow" : "deny", ctx, tp);
     }
   }
-  return rules;
+  return [...unshadowedRules(defaults, rules), ...rules];
 }
 
 function pushRule(
@@ -95,27 +94,41 @@ function pushRule(
 export const isRule = (v: unknown): v is Rule =>
   isObj(v) && isStr(v.action) && isStr(v.resource) && isStr(v.effect) && EFFECTS.has(v.effect);
 
-/** Only identical selectors are redundant. Different patterns can still match different resources. */
-export function mergePermissionRules(legacy: unknown[], native: unknown[]): unknown[] {
-  const selector = (rule: Rule) => JSON.stringify([mapAction(rule.action), rule.resource]);
-  const seen = new Set(native.filter(isRule).map(selector));
-  const missing: unknown[] = [];
-  for (let i = legacy.length - 1; i >= 0; i--) {
-    const rule = legacy[i];
+/** A rule may disappear only if a later rule covers every match it had. */
+function unshadowedRules<T>(earlier: T[], later: unknown[]): T[] {
+  // V1 actions were converted before this point. Do not interpret a native
+  // action as a V1 alias: V2 can treat those names as distinct actions.
+  const selector = (rule: Rule) => JSON.stringify([rule.action, rule.resource]);
+  const seen = new Map<string, boolean>();
+  const record = (rule: Rule, key = selector(rule)) => {
+    // A wildcard allow cannot cover explicit-only actions such as artifact_publish.
+    const coversDenial = rule.effect !== "allow" || !/[*?]/.test(rule.action);
+    seen.set(key, coversDenial || seen.get(key) === true);
+  };
+  for (const rule of later) if (isRule(rule)) record(rule);
+
+  const kept: T[] = [];
+  for (let i = earlier.length - 1; i >= 0; i--) {
+    const rule = earlier[i];
     if (isRule(rule)) {
       const key = selector(rule);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const coverage = seen.get(key);
+      if (coverage === true || (coverage === false && rule.effect === "allow")) continue;
+      record(rule, key);
     }
-    missing.push(rule);
+    kept.push(rule);
   }
-  // OpenCode uses the last matching rule. All native rules retain that precedence.
-  return [...missing.reverse(), ...native];
+  return kept.reverse();
 }
 
-/** True when an ordered rule list already decides `external_directory` (or everything via `*`). */
+export function mergePermissionRules(legacy: unknown[], native: unknown[]): unknown[] {
+  // OpenCode uses the last matching rule. All native rules retain that precedence.
+  return [...unshadowedRules(legacy, native), ...native];
+}
+
+/** A per-path exception does not replace the fallback for other directories. */
 export const decidesExternalDirectory = (rules: unknown[]): boolean =>
-  rules.some((r) => isObj(r) && (r.action === "external_directory" || r.action === "*"));
+  rules.some((r) => isRule(r) && r.resource === "*" && (r.action === "external_directory" || r.action === "*"));
 
 export type { Obj };
 

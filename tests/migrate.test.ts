@@ -13,16 +13,16 @@ function run(input: unknown, options: Partial<MigrationOptions> = PLAIN) {
 }
 
 describe("permissions and tools (guide: Permissions and tools)", () => {
-  it("converts the documented example", () => {
+  it("converts the documented rules with tool defaults before explicit rules", () => {
     const { value } = run({
       permission: { bash: { "git push *": "ask" }, edit: "allow" },
       tools: { websearch: false },
     });
     expect(value).toEqual({
       permissions: [
+        { action: "websearch", resource: "*", effect: "deny" },
         { action: "shell", resource: "git push *", effect: "ask" },
         { action: "edit", resource: "*", effect: "allow" },
-        { action: "websearch", resource: "*", effect: "deny" },
       ],
     });
   });
@@ -33,18 +33,18 @@ describe("permissions and tools (guide: Permissions and tools)", () => {
       tools: { bash: false },
     });
     expect(value.permissions).toEqual([
+      { action: "shell", resource: "*", effect: "deny" },
       { action: "subagent", resource: "*", effect: "deny" },
       { action: "edit", resource: "*", effect: "ask" },
       { action: "edit", resource: "src/*", effect: "allow" },
-      { action: "shell", resource: "*", effect: "deny" },
     ]);
   });
 
   it("lets an explicit permission win over a tools entry for the same action", () => {
     const { value } = run({ tools: { bash: false, write: false }, permission: { bash: "allow" } });
     expect(value.permissions).toEqual([
-      { action: "shell", resource: "*", effect: "allow" },
       { action: "edit", resource: "*", effect: "deny" },
+      { action: "shell", resource: "*", effect: "allow" },
     ]);
   });
 
@@ -79,6 +79,71 @@ describe("permissions and tools (guide: Permissions and tools)", () => {
       { action: "shell", resource: "git *", effect: "ask" },
     ]);
     expect(value.permission).toBeUndefined();
+  });
+
+  it("does not use V1 aliases to equate different native actions", () => {
+    const permission = { bash: "deny" };
+    const permissions = [
+      { action: "bash", resource: "*", effect: "allow" },
+      { action: "shell", resource: "git status", effect: "ask" },
+    ];
+    const { value } = run({ permission, permissions, agent: { reviewer: { permission } }, agents: { reviewer: { permissions } } });
+    const expected = [{ action: "shell", resource: "*", effect: "deny" }, ...permissions];
+    expect(value.permissions).toEqual(expected);
+    expect(value.agents.reviewer.permissions).toEqual(expected);
+  });
+
+  it("does not discard a denial when a wildcard allow can match fewer actions", () => {
+    const permission = { "*": "deny" };
+    const permissions = [{ action: "*", resource: "*", effect: "allow" }];
+    const { value } = run({ permission, permissions, agents: { reviewer: { permission, permissions } } });
+    const expected = [{ action: "*", resource: "*", effect: "deny" }, ...permissions];
+    expect(value.permissions).toEqual(expected);
+    expect(value.agents.reviewer.permissions).toEqual(expected);
+  });
+
+  it("retains native wildcard layers that decide explicit-only actions", () => {
+    const native = [
+      { action: "*", resource: "*", effect: "ask" },
+      { action: "*", resource: "*", effect: "allow" },
+    ];
+    const result = run({
+      permission: "deny", permissions: native,
+      agent: { reviewer: { permission: "deny" } }, agents: { reviewer: { permissions: native } },
+    });
+    expect(result.value.permissions).toEqual(native);
+    expect(result.value.agents.reviewer.permissions).toEqual(native);
+    expect(run(result.output).output).toBe(result.output);
+  });
+
+  it("keeps legacy tool defaults before explicit permission exceptions and native rules", () => {
+    const { value } = run({
+      tools: { bash: false }, permission: { bash: { "git status": "allow" } },
+      permissions: [{ action: "shell", resource: "git diff", effect: "ask" }],
+      agents: { reviewer: { tools: { read: true }, permission: "deny",
+        permissions: [{ action: "read", resource: "docs/*", effect: "allow" }] } },
+    });
+    expect(value.permissions).toEqual([
+      { action: "shell", resource: "*", effect: "deny" },
+      { action: "shell", resource: "git status", effect: "allow" },
+      { action: "shell", resource: "git diff", effect: "ask" },
+    ]);
+    expect(value.agents.reviewer.permissions).toEqual([
+      { action: "read", resource: "*", effect: "allow" },
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "read", resource: "docs/*", effect: "allow" },
+    ]);
+  });
+
+  it("keeps the external-directory fallback when a native rule covers only one pattern", () => {
+    const native = { action: "external_directory", resource: "/tmp/example/*", effect: "allow" };
+    const result = run({ permission: { edit: "deny" }, permissions: [native] }, { keepExternalDirectoryAsk: true });
+    expect(result.value.permissions).toEqual([
+      { action: "external_directory", resource: "*", effect: "ask" },
+      { action: "edit", resource: "*", effect: "deny" },
+      native,
+    ]);
+    expect(run(result.output).output).toBe(result.output);
   });
 
   it("does not emit an empty permissions array", () => {
