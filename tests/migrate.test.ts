@@ -422,6 +422,26 @@ describe("providers and models (guide: Providers, Models and variants)", () => {
 });
 
 describe("mixed V1/V2 config", () => {
+  it("canonicalizes legacy model aliases without rewriting native model references", () => {
+    const { value } = run({
+      agent: {
+        migrate: { model: "azure-cognitive-services/gpt-5", system: "native field" },
+        keep: { model: "azure-cognitive-services/legacy" },
+      },
+      agents: { keep: { model: "azure-cognitive-services/native" } },
+      command: { migrate: { model: "google-vertex-anthropic/claude", subagent: false } },
+      commands: { keep: { model: "google-vertex-anthropic/native" } },
+    });
+    expect(value.agents).toEqual({
+      migrate: { model: "azure/gpt-5", system: "native field" },
+      keep: { model: "azure-cognitive-services/native" },
+    });
+    expect(value.commands).toEqual({
+      migrate: { model: "google-vertex/claude", subagent: false },
+      keep: { model: "google-vertex-anthropic/native" },
+    });
+  });
+
   it.each([true, false])("merges named agents regardless of key order (native first: %s)", (nativeFirst) => {
     const native = { agents: { a: { system: "native", permissions: [{ action: "read", resource: "*", effect: "ask" }] }, b: {} } };
     const legacy = { agent: { a: { prompt: "legacy", description: "keep", permission: { read: "deny", edit: "deny" } }, c: {} } };

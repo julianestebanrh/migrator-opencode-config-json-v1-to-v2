@@ -13,7 +13,7 @@ function convertCommand(cmd: unknown, ctx: Ctx, path: string, legacyMap: boolean
         notes.push("subtask → subagent");
         break;
       case "model": {
-        const model = legacyMap && !("subagent" in cmd) && isStr(value) ? canonicalModelRef(value) : value;
+        const model = legacyMap && isStr(value) ? canonicalModelRef(value) : value;
         const joined = joinVariant(model, cmd.variant);
         out.model = joined;
         if (joined !== value) notes.push("model + variant → model#variant");

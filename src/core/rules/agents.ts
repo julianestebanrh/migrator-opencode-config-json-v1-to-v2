@@ -2,9 +2,6 @@ import type { Obj } from "../types";
 import { Ctx, canonicalModelRef, fillMissing, isObj, isStr, joinVariant, mapEntries, mergeAliasedMap, rekey } from "../util";
 import { convertPermissions, mergePermissionRules, type Rule } from "./permissions";
 
-/** Keys that only exist in the native V2 agent shape. */
-const V2_AGENT_KEYS = ["permissions", "request", "system", "disabled"];
-
 function convertAgent(agent: unknown, ctx: Ctx, path: string, legacyMap: boolean, primaryByDefault = false): unknown {
   if (!isObj(agent)) return agent;
 
@@ -29,8 +26,7 @@ function convertAgent(agent: unknown, ctx: Ctx, path: string, legacyMap: boolean
         notes.push("maxSteps → steps");
         break;
       case "model": {
-        const legacyModel = legacyMap && !V2_AGENT_KEYS.some((k) => k in agent);
-        const model = legacyModel && isStr(value) ? canonicalModelRef(value) : value;
+        const model = legacyMap && isStr(value) ? canonicalModelRef(value) : value;
         const joined = joinVariant(model, agent.variant);
         out.model = joined;
         if (joined !== value) notes.push("model + variant → model#variant");
