@@ -69,6 +69,7 @@ The engine is pure TypeScript in `src/core` (no Electron imports) and is bundled
 
 ```bash
 npm run dist:mac            # release/*.dmg (arm64 and x64)
+npm run dist:mac:local      # release/mac-local/*-local.dmg (for this Mac)
 npm run dist:win            # release/*-win-*.zip (portable, x64 and arm64)
 npm run dist:win:installer  # release/*.exe (NSIS installer)
 ```
@@ -77,8 +78,11 @@ The NSIS installer needs `makensis`, which electron-builder ships as an x86_64 b
 Apple Silicon without Rosetta build it with the manual GitHub Actions workflow
 (`.github/workflows/build.yml`), which runs each platform on its own runner. The Windows zip needs no installer tooling.
 
-Builds are **unsigned**. On macOS, right-click the app and choose Open the first time; on Windows,
-SmartScreen shows a warning until the app is signed.
+For testing on the Mac that builds the app, use `dist:mac:local`. It signs the app bundle ad hoc and
+verifies the signature before creating the DMG. It does not look up a signing certificate, contact a
+timestamp server, notarize the app, or change Gatekeeper settings. Open the DMG and copy the app to
+Applications. The local DMG is not a substitute for Developer ID signing and notarization when
+distributing a download. On Windows, SmartScreen can warn about unsigned builds.
 
 ## License
 

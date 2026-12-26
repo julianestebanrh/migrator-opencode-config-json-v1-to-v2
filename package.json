@@ -13,11 +13,13 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "dist:mac:local": "npm run build && electron-builder --mac dmg --config build/electron-builder.mac-local.cjs --publish never",
     "dist:win": "npm run build && electron-builder --win zip --x64 --arm64 --publish never",
     "icon": "python3 scripts/make-icon.py",
     "dist:win:installer": "npm run build && electron-builder --win nsis --publish never"
   },
   "devDependencies": {
+    "@electron/osx-sign": "1.3.3",
     "@types/node": "^26.6.12",
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
