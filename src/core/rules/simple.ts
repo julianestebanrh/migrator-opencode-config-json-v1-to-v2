@@ -1,5 +1,5 @@
 import type { Obj } from "../types";
-import { Ctx, canonicalModelRef, canonicalProviderId, isObj, isStr, rekey } from "../util";
+import { Ctx, canonicalModelRef, canonicalProviderId, fillList, fillMissing, isObj, isStr, rekey } from "../util";
 
 /** Plain renames whose values keep their shape. */
 export function migrateRenames(cfg: Obj, ctx: Ctx) {
@@ -10,7 +10,7 @@ export function migrateRenames(cfg: Obj, ctx: Ctx) {
   ];
   for (const [from, to] of renames) {
     if (!(from in cfg)) continue;
-    rekey(cfg, from, to, cfg[from]);
+    rekey(cfg, from, to, cfg[from], fillMissing);
     ctx.change(from, to, `Renamed \`${from}\` → \`${to}\``);
   }
 }
@@ -51,8 +51,12 @@ export function migratePlugins(cfg: Obj, ctx: Ctx) {
   });
 
   rekey(cfg, "plugin", "plugins", converted, (conv, existing) => {
-    const current = Array.isArray(existing) ? existing : [];
-    return [...(conv as unknown[]), ...current];
+    if (!Array.isArray(existing)) return conv;
+    const pkg = (entry: unknown) => isStr(entry) ? entry : isObj(entry) && isStr(entry.package) ? entry.package : undefined;
+    return fillList(converted, existing, pkg, (legacy, native) => {
+      // A package string is just the shorthand with no option keys of its own.
+      return isStr(native) && isObj(legacy) ? legacy : fillMissing(legacy, native);
+    });
   });
   ctx.change("plugin", "plugins", "Renamed `plugin` → `plugins`");
   if (converted.length) {
@@ -75,8 +79,11 @@ export function migrateCompaction(cfg: Obj, ctx: Ctx) {
   for (const [k, v] of Object.entries(c)) {
     switch (k) {
       case "preserve_recent_tokens":
-        if (!isObj(c.keep)) out.keep = { tokens: v };
+        if (!("keep" in c)) out.keep = { tokens: v };
         ctx.change("compaction.preserve_recent_tokens", "compaction", "Moved to `compaction.keep.tokens`");
+        break;
+      case "keep":
+        out.keep = "preserve_recent_tokens" in c ? fillMissing({ tokens: c.preserve_recent_tokens }, v) : v;
         break;
       case "reserved":
         if (!("buffer" in c)) out.buffer = v;

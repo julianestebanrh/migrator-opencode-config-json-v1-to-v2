@@ -62,14 +62,21 @@ describe("permissions and tools (guide: Permissions and tools)", () => {
     ]);
   });
 
-  it("places native V2 rules after converted ones so V2 takes precedence", () => {
+  it("keeps ordered native rules and adds only missing legacy rules before them", () => {
     const { value } = run({
-      permission: { edit: "deny" },
-      permissions: [{ action: "edit", resource: "*", effect: "allow" }],
+      permission: { bash: { "git *": "ask", "npm *": "ask" }, edit: "deny" },
+      permissions: [
+        { action: "shell", resource: "git *", effect: "deny" },
+        { action: "edit", resource: "docs/*", effect: "allow" },
+        { action: "shell", resource: "git *", effect: "ask" },
+      ],
     });
     expect(value.permissions).toEqual([
+      { action: "shell", resource: "npm *", effect: "ask" },
       { action: "edit", resource: "*", effect: "deny" },
-      { action: "edit", resource: "*", effect: "allow" },
+      { action: "shell", resource: "git *", effect: "deny" },
+      { action: "edit", resource: "docs/*", effect: "allow" },
+      { action: "shell", resource: "git *", effect: "ask" },
     ]);
     expect(value.permission).toBeUndefined();
   });
@@ -131,10 +138,10 @@ describe("agents and modes (guide: Agents and modes)", () => {
     expect(value.agents.a.permissions).toEqual([{ action: "edit", resource: "*", effect: "deny" }]);
   });
 
-  it("leaves an agent that already uses V2 keys untouched (one format per entry)", () => {
-    const agent = { system: "x", permission: { edit: "deny" }, prompt: "keep" };
-    const { value } = run({ agent: { a: agent } });
-    expect(value.agents.a).toEqual(agent);
+  it("converts missing fields within a mixed agent without overwriting native values", () => {
+    const agent = { system: "v2", permission: { edit: "deny" }, prompt: "v1", disabled: false, disable: true };
+    const { value } = run({ agents: { a: agent } });
+    expect(value.agents.a).toEqual({ system: "v2", disabled: false, permissions: [{ action: "edit", resource: "*", effect: "deny" }] });
   });
 
   it("keeps the V2 entry when the same agent exists in both forms", () => {
@@ -400,9 +407,98 @@ describe("providers and models (guide: Providers, Models and variants)", () => {
     expect(res.notices.filter((n) => n.code === "provider-field-ignored")).toHaveLength(3);
   });
 
-  it("leaves a provider that already uses V2 keys untouched", () => {
-    const provider = { package: "aisdk:@ai-sdk/openai", settings: { apiKey: "k" }, options: { stale: true } };
-    expect(run({ provider: { p: provider } }).value.providers.p).toEqual(provider);
+  it("fills native provider and model objects with their converted legacy fields", () => {
+    const provider = {
+      package: "aisdk:@ai-sdk/openai", npm: "@ai-sdk/anthropic",
+      settings: { apiKey: "native" }, options: { apiKey: "legacy", timeout: 1000 },
+      models: { m: { capabilities: { tools: false }, tool_call: true, modalities: { input: ["text"] },
+        cost: { cache: { read: 2 }, cache_read: 1, cache_write: 3 } } },
+    };
+    expect(run({ providers: { p: provider } }).value.providers.p).toEqual({
+      package: "aisdk:@ai-sdk/openai", settings: { apiKey: "native", timeout: 1000 },
+      models: { m: { capabilities: { tools: false, input: ["text"] }, cost: { cache: { read: 2, write: 3 } } } },
+    });
+  });
+});
+
+describe("mixed V1/V2 config", () => {
+  it.each([true, false])("merges named agents regardless of key order (native first: %s)", (nativeFirst) => {
+    const native = { agents: { a: { system: "native", permissions: [{ action: "read", resource: "*", effect: "ask" }] }, b: {} } };
+    const legacy = { agent: { a: { prompt: "legacy", description: "keep", permission: { read: "deny", edit: "deny" } }, c: {} } };
+    const res = run(nativeFirst ? { ...native, ...legacy } : { ...legacy, ...native });
+    expect(res.value).toEqual({ agents: {
+      a: { system: "native", description: "keep", permissions: [
+        { action: "edit", resource: "*", effect: "deny" }, { action: "read", resource: "*", effect: "ask" },
+      ] }, b: {}, c: {},
+    } });
+    expect(run(res.output).alreadyCompatible).toBe(true);
+    expect(run(res.output).output).toBe(res.output);
+  });
+
+  it("fills commands, same-type MCP servers and moved object settings without replacing native values", () => {
+    const { value } = run({
+      command: { a: { template: "legacy", subtask: true, description: "keep" } },
+      commands: { a: { template: "native", subagent: false } },
+      mcp: {
+        remote: { type: "remote", url: "https://legacy.example", enabled: false, timeout: 30, oauth: { clientId: "legacy", callbackPort: 1234 } },
+        servers: { remote: { type: "remote", url: "https://native.example", disabled: false, timeout: { catalog: 10 }, oauth: { client_id: "native" } } },
+      },
+      attachment: { image: { auto_resize: true } }, media: { image: { auto_resize: false }, audio: {} },
+      reference: { extra: "../extra", docs: "../legacy" }, references: { docs: "../native" },
+      compaction: { preserve_recent_tokens: 8000, keep: { turns: 3 }, reserved: 20, buffer: 0 },
+      instructions: ["AGENTS.md"],
+    });
+    expect(value).toEqual({
+      commands: { a: { template: "native", subagent: false, description: "keep" } },
+      mcp: { servers: { remote: { type: "remote", url: "https://native.example", disabled: false,
+        timeout: { catalog: 10, execution: 30 }, oauth: { client_id: "native", callback_port: 1234 } } } },
+      media: { image: { auto_resize: false }, audio: {} }, references: { extra: "../extra", docs: "../native" },
+      compaction: { keep: { turns: 3, tokens: 8000 }, buffer: 0 }, instructions: ["AGENTS.md"],
+    });
+  });
+
+  it("keeps native and unknown OAuth fields when converting a mixed native server", () => {
+    const { value } = run({ mcp: { servers: { s: {
+      type: "remote", url: "https://example.com", timeout: 10,
+      oauth: { clientId: "old", client_id: "native", extra: "keep" },
+    } } } });
+    expect(value.mcp.servers.s.oauth).toEqual({ client_id: "native", extra: "keep" });
+    expect(value.mcp.servers.s.timeout).toEqual({ catalog: 10, execution: 10 });
+    expect(run(value).value).toEqual(value);
+  });
+
+  it("does not copy MCP transport-specific fields into a different native transport", () => {
+    const res = run({ mcp: {
+      s: { type: "local", command: ["helper"], environment: { TEST: "value" }, timeout: 10 },
+      servers: { s: { type: "remote", url: "https://example.com" } },
+    } });
+    expect(res.value.mcp.servers.s).toEqual({
+      type: "remote", url: "https://example.com", timeout: { catalog: 10, execution: 10 },
+    });
+    expect(res.notices).toEqual(expect.arrayContaining([expect.objectContaining({ path: "mcp.servers.s", code: "mcp-type-conflict" })]));
+  });
+
+  it("preserves explicit native null and zero while filling missing settings", () => {
+    const { value } = run({
+      reference: { a: "old", b: "keep" }, references: { a: null },
+      compaction: { preserve_recent_tokens: 700, keep: { turns: 0 }, reserved: 15, buffer: 0 },
+    });
+    expect(value.references).toEqual({ a: null, b: "keep" });
+    expect(value.compaction).toEqual({ keep: { turns: 0, tokens: 700 }, buffer: 0 });
+    expect(run(value).value).toEqual(value);
+  });
+
+  it("merges named plugin entries and model variants without duplicating identities", () => {
+    const { value } = run({
+      plugin: [["shared", { retries: 2, enabled: true }], "legacy-only"],
+      plugins: [{ package: "shared", options: { enabled: false } }, "native-only"],
+      provider: { p: { models: { m: { variants: { shared: { a: 1, b: 2 }, low: { a: 3 } } } } } },
+      providers: { p: { models: { m: { variants: [{ id: "shared", settings: { a: 0 } }, { id: "high" }] } } } },
+    });
+    expect(value.plugins).toEqual([{ package: "shared", options: { retries: 2, enabled: false } }, "native-only", "legacy-only"]);
+    expect(value.providers.p.models.m.variants).toEqual([
+      { id: "shared", settings: { a: 0, b: 2 } }, { id: "high" }, { id: "low", settings: { a: 3 } },
+    ]);
   });
 });
 

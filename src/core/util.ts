@@ -24,6 +24,54 @@ export class Ctx {
 
 export const join = (parent: string, key: string) => (parent ? `${parent}.${key}` : key);
 
+/** Adds missing object fields; a native scalar, array or null is an explicit value. */
+export function fillMissing(legacy: unknown, native: unknown): unknown {
+  return mergeNamed(legacy, native, fillMissing);
+}
+
+/** Merges maps by key, preserving native key order and appending legacy-only keys. */
+export function mergeNamed(
+  legacy: unknown,
+  native: unknown,
+  merge: (legacy: unknown, native: unknown, key: string) => unknown,
+): unknown {
+  if (!isObj(legacy) || !isObj(native)) return native;
+  return Object.fromEntries([
+    ...Object.entries(native).map(([key, value]) => [key, Object.hasOwn(legacy, key) ? merge(legacy[key], value, key) : value]),
+    ...Object.entries(legacy).filter(([key]) => !Object.hasOwn(native, key)),
+  ]);
+}
+
+export function mergeAliasedMap(ctx: Ctx, path: string, merge = fillMissing) {
+  return (legacy: unknown, native: unknown) => mergeNamed(legacy, native, (v1, v2, name) => {
+    ctx.warn(join(path, name), "v1-v2-conflict", "Defined in both V1 and V2; native values win and missing fields are filled from V1.");
+    return merge(v1, v2);
+  });
+}
+
+/** Merges a canonical list by identity without reordering or removing native entries. */
+export function fillList(
+  legacy: unknown[],
+  native: unknown[],
+  identity: (entry: unknown) => string | undefined,
+  merge: (legacy: unknown, native: unknown) => unknown,
+): unknown[] {
+  const missing = new Map<string | symbol, unknown>();
+  for (const entry of legacy) {
+    const key = identity(entry) ?? Symbol();
+    missing.set(key, missing.has(key) ? merge(missing.get(key), entry) : entry);
+  }
+  const entries = [...native];
+  for (let i = native.length - 1; i >= 0; i--) {
+    const entry = native[i];
+    const id = identity(entry);
+    if (id === undefined || !missing.has(id)) continue;
+    entries[i] = merge(missing.get(id), entry);
+    missing.delete(id);
+  }
+  return [...entries, ...missing.values()];
+}
+
 /**
  * Replaces `oldKey` with `newKey` in place, keeping the position of the entry so
  * the output stays diff-friendly. If `newKey` already exists (a native V2 value
@@ -37,7 +85,7 @@ export function rekey(
   value: unknown,
   merge?: (converted: unknown, existing: unknown) => unknown,
 ) {
-  if (newKey !== oldKey && newKey in obj) {
+  if (newKey !== oldKey && Object.hasOwn(obj, newKey)) {
     const existing = obj[newKey];
     delete obj[oldKey];
     obj[newKey] = merge ? merge(value, existing) : existing;
@@ -53,13 +101,7 @@ export function mapEntries(
   obj: Obj,
   fn: (key: string, value: unknown) => Array<[string, unknown]> | null,
 ): Obj {
-  const out: Obj = {};
-  for (const [k, v] of Object.entries(obj)) {
-    const res = fn(k, v);
-    if (res === null) out[k] = v;
-    else for (const [nk, nv] of res) out[nk] = nv;
-  }
-  return out;
+  return Object.fromEntries(Object.entries(obj).flatMap(([key, value]) => fn(key, value) ?? [[key, value]]));
 }
 
 /** Joins a separate `variant` into a `provider/model` reference as `provider/model#variant`. */

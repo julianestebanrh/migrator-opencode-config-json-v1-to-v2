@@ -1,5 +1,5 @@
 import type { Obj } from "../types";
-import { Ctx, isObj, isStr, join } from "../util";
+import { Ctx, isObj, isStr, join, rekey } from "../util";
 
 export interface Rule {
   action: string;
@@ -21,7 +21,7 @@ const UNSUPPORTED_ACTIONS = new Set(["doom_loop", "lsp"]);
 
 const EFFECTS = new Set(["allow", "deny", "ask"]);
 
-export const mapAction = (name: string): string => ACTION_MAP[name] ?? name;
+export const mapAction = (name: string): string => Object.hasOwn(ACTION_MAP, name) ? ACTION_MAP[name] : name;
 
 /**
  * Converts V1 `permission` (effects grouped by tool) and `tools` (boolean per tool)
@@ -93,7 +93,25 @@ function pushRule(
 }
 
 export const isRule = (v: unknown): v is Rule =>
-  isObj(v) && isStr(v.action) && isStr(v.resource) && isStr(v.effect);
+  isObj(v) && isStr(v.action) && isStr(v.resource) && isStr(v.effect) && EFFECTS.has(v.effect);
+
+/** Only identical selectors are redundant. Different patterns can still match different resources. */
+export function mergePermissionRules(legacy: unknown[], native: unknown[]): unknown[] {
+  const selector = (rule: Rule) => JSON.stringify([mapAction(rule.action), rule.resource]);
+  const seen = new Set(native.filter(isRule).map(selector));
+  const missing: unknown[] = [];
+  for (let i = legacy.length - 1; i >= 0; i--) {
+    const rule = legacy[i];
+    if (isRule(rule)) {
+      const key = selector(rule);
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    missing.push(rule);
+  }
+  // OpenCode uses the last matching rule. All native rules retain that precedence.
+  return [...missing.reverse(), ...native];
+}
 
 /** True when an ordered rule list already decides `external_directory` (or everything via `*`). */
 export const decidesExternalDirectory = (rules: unknown[]): boolean =>
@@ -111,24 +129,12 @@ export function migrateTopLevelPermissions(cfg: Obj, ctx: Ctx) {
   const hadOther = other in cfg;
   delete cfg[other];
 
-  const existing = cfg.permissions;
-  const merged = Array.isArray(existing) ? [...rules, ...existing] : rules;
-  if (merged.length === 0) {
+  if (rules.length === 0 && !Array.isArray(cfg.permissions)) {
     delete cfg[first];
     ctx.change(first, "permissions", `Removed empty \`${first}\``);
     return;
   }
-  if (first in cfg) {
-    // Keep the position of the first V1 key, unless a native V2 `permissions` already exists.
-    const entries = Object.entries(cfg);
-    for (const k of Object.keys(cfg)) delete cfg[k];
-    for (const [k, v] of entries) {
-      if (k === first) {
-        if (!("permissions" in cfg)) cfg.permissions = merged;
-      } else if (k === "permissions") cfg.permissions = merged;
-      else cfg[k] = v;
-    }
-  }
+  rekey(cfg, first, "permissions", rules, (_, native) => Array.isArray(native) ? mergePermissionRules(rules, native) : rules);
   ctx.change(
     first,
     "permissions",

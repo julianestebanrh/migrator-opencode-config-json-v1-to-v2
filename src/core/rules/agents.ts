@@ -1,21 +1,18 @@
 import type { Obj } from "../types";
-import { Ctx, canonicalModelRef, isObj, isStr, joinVariant, mapEntries, rekey } from "../util";
-import { convertPermissions } from "./permissions";
+import { Ctx, canonicalModelRef, fillMissing, isObj, isStr, joinVariant, mapEntries, mergeAliasedMap, rekey } from "../util";
+import { convertPermissions, mergePermissionRules, type Rule } from "./permissions";
 
 /** Keys that only exist in the native V2 agent shape. */
 const V2_AGENT_KEYS = ["permissions", "request", "system", "disabled"];
 
-/**
- * Converts one V1 agent. An entry that already uses native V2 keys is left alone,
- * because the official guide asks to keep each nested entry in a single format.
- */
-export function convertAgent(agent: unknown, ctx: Ctx, path: string, primaryByDefault = false): unknown {
+function convertAgent(agent: unknown, ctx: Ctx, path: string, legacyMap: boolean, primaryByDefault = false): unknown {
   if (!isObj(agent)) return agent;
-  if (V2_AGENT_KEYS.some((k) => k in agent)) return agent;
 
   const out: Obj = {};
   const notes: string[] = [];
-  let permissionsDone = false;
+  const hasLegacyPermissions = "permission" in agent || "tools" in agent;
+  let legacyRules: Rule[] | undefined;
+  const getLegacyRules = () => legacyRules ??= convertPermissions(agent, ctx, path);
 
   for (const [key, value] of Object.entries(agent)) {
     switch (key) {
@@ -24,7 +21,7 @@ export function convertAgent(agent: unknown, ctx: Ctx, path: string, primaryByDe
         notes.push("prompt → system");
         break;
       case "disable":
-        out.disabled = value;
+        if (!("disabled" in agent)) out.disabled = value;
         notes.push("disable → disabled");
         break;
       case "maxSteps":
@@ -32,7 +29,8 @@ export function convertAgent(agent: unknown, ctx: Ctx, path: string, primaryByDe
         notes.push("maxSteps → steps");
         break;
       case "model": {
-        const model = isStr(value) ? canonicalModelRef(value) : value;
+        const legacyModel = legacyMap && !V2_AGENT_KEYS.some((k) => k in agent);
+        const model = legacyModel && isStr(value) ? canonicalModelRef(value) : value;
         const joined = joinVariant(model, agent.variant);
         out.model = joined;
         if (joined !== value) notes.push("model + variant → model#variant");
@@ -45,10 +43,14 @@ export function convertAgent(agent: unknown, ctx: Ctx, path: string, primaryByDe
         break;
       case "tools":
       case "permission":
-        if (!permissionsDone) {
-          out.permissions = convertPermissions(agent, ctx, path);
-          notes.push("permission/tools → permissions");
-          permissionsDone = true;
+        if (!("permissions" in agent)) out.permissions = getLegacyRules();
+        notes.push("permission/tools → permissions");
+        break;
+      case "permissions":
+        if (hasLegacyPermissions) {
+          out.permissions = Array.isArray(value) ? mergePermissionRules(getLegacyRules(), value) : getLegacyRules();
+        } else {
+          out.permissions = value;
         }
         break;
       case "temperature":
@@ -76,18 +78,19 @@ export function convertAgent(agent: unknown, ctx: Ctx, path: string, primaryByDe
   return out;
 }
 
-const v2Wins = (ctx: Ctx, path: string) => (converted: unknown, existing: unknown) => {
-  if (!isObj(converted) || !isObj(existing)) return existing;
-  for (const name of Object.keys(converted)) {
-    if (name in existing) {
-      ctx.warn(`${path}.${name}`, "v1-v2-conflict", `Defined in both V1 and V2 form; the native V2 entry was kept.`);
-    }
+function mergeAgent(legacy: unknown, native: unknown): unknown {
+  const merged = fillMissing(legacy, native);
+  if (isObj(merged) && isObj(legacy) && isObj(native) && Array.isArray(legacy.permissions) && Array.isArray(native.permissions)) {
+    merged.permissions = mergePermissionRules(legacy.permissions, native.permissions);
   }
-  return { ...converted, ...existing };
-};
+  return merged;
+}
 
 /** `agent` and the deprecated `mode` map become `agents`. */
 export function migrateAgents(cfg: Obj, ctx: Ctx) {
+  if (isObj(cfg.agents)) {
+    cfg.agents = mapEntries(cfg.agents, (name, a) => [[name, convertAgent(a, ctx, `agents.${name}`, false)]]);
+  }
   const hasAgent = "agent" in cfg;
   const hasMode = "mode" in cfg;
   if (!hasAgent && !hasMode) return;
@@ -96,7 +99,7 @@ export function migrateAgents(cfg: Obj, ctx: Ctx) {
 
   if (hasMode) {
     if (isObj(cfg.mode)) {
-      converted = mapEntries(cfg.mode, (name, a) => [[name, convertAgent(a, ctx, `mode.${name}`, true)]]);
+      converted = mapEntries(cfg.mode, (name, a) => [[name, convertAgent(a, ctx, `mode.${name}`, true, true)]]);
     } else {
       ctx.warn("mode", "invalid", "Expected a map of agents; it was removed.");
     }
@@ -104,7 +107,7 @@ export function migrateAgents(cfg: Obj, ctx: Ctx) {
   if (hasAgent) {
     if (isObj(cfg.agent)) {
       for (const [name, a] of Object.entries(cfg.agent)) {
-        const next = convertAgent(a, ctx, `agent.${name}`);
+        const next = convertAgent(a, ctx, `agent.${name}`, true);
         const prev = converted[name];
         converted[name] = isObj(prev) && isObj(next) ? { ...prev, ...next } : next;
       }
@@ -115,8 +118,6 @@ export function migrateAgents(cfg: Obj, ctx: Ctx) {
 
   const source = hasAgent ? "agent" : "mode";
   if (hasAgent && hasMode) delete cfg.mode;
-  rekey(cfg, source, "agents", converted, v2Wins(ctx, "agents"));
+  rekey(cfg, source, "agents", converted, mergeAliasedMap(ctx, "agents", mergeAgent));
   ctx.change(source, "agents", `Renamed \`${source}\` → \`agents\`${hasAgent && hasMode ? " (merged with the deprecated `mode` map)" : ""}`);
 }
-
-export { v2Wins };

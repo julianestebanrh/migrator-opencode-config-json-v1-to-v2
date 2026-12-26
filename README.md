@@ -4,7 +4,7 @@ Desktop app (macOS and Windows) that migrates an `opencode.json(c)` from the **V
 **native V2** format. Every rule comes from the official guide,
 [Migrate from V1](https://opencode.ai/docs/migrate-v1), and the guide's own examples are the test fixtures.
 
-Open or paste a V1 config and the result updates live:
+Open or paste a V1 or mixed V1/V2 config and the result updates live:
 
 - **Review** lists every change as `old → new` key chips, and separates what *needs attention*
   (removed fields, manual follow-ups) from what was converted.
@@ -44,7 +44,10 @@ Behavior-preserving options (on the left pane, only applied when the file actual
 ## Guarantees and limits
 
 - **Idempotent.** Migrating the output again changes nothing, and a config that already works in V2 is reported as such.
-- **One format per entry.** Like OpenCode itself, an agent, provider or model already written in V2 keys is left alone; on a V1/V2 conflict the V2 value wins.
+- **Mixed configs.** The migrator converts legacy fields, then fills gaps in the matching V2 objects. When both versions set the same value, the V2 setting wins regardless of key order. Unrelated settings stay in place.
+- **Ordered permissions.** A native rule replaces legacy rules with the same action and resource. Distinct legacy rules go before the native rules, which keep their order and still win when patterns overlap. This applies to global and per-agent rules.
+- **Lists with IDs.** Plugins and model variants are merged by package and variant ID, respectively. For other lists, an existing native list is kept unless the migration has a specific rule for that list.
+- **MCP transport conflicts.** If versions disagree on a server's transport, the native transport is kept. Only shared settings such as timeouts can be carried over, and the review shows a warning.
 - **Comments are not preserved.** Input may be JSONC (comments, trailing commas); output is plain JSON. The app warns when comments were dropped.
 - **Scope is `opencode.json(c)`.** Markdown agents, commands and skills keep working in V2 without changes, so they are not rewritten.
 - **Plugins cannot be converted.** The entry is renamed, but V1 plugin code does not run in V2 and must be ported by hand.
@@ -54,7 +57,7 @@ Behavior-preserving options (on the left pane, only applied when the file actual
 
 ```bash
 npm install
-npm test            # 64 tests on the migration engine
+npm test            # migration engine and diff tests
 npm run typecheck
 npm start           # build and open the app
 ```

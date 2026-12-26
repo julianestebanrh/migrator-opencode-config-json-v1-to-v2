@@ -1,5 +1,5 @@
 import type { Obj } from "../types";
-import { Ctx, isObj, isStr } from "../util";
+import { Ctx, fillMissing, isObj, isStr, mapEntries, mergeNamed } from "../util";
 
 const OAUTH_KEYS: Record<string, string> = {
   clientId: "client_id",
@@ -8,13 +8,14 @@ const OAUTH_KEYS: Record<string, string> = {
   redirectUri: "redirect_uri",
 };
 
-function convertServer(name: string, server: unknown, ctx: Ctx): Obj | null {
-  const path = `mcp.${name}`;
+function convertServer(server: unknown, ctx: Ctx, path: string, legacyLocation: boolean): unknown {
   if (!isObj(server)) {
+    if (!legacyLocation) return server;
     ctx.warn(path, "mcp-invalid", "Expected a server object; the entry was removed.");
     return null;
   }
   if (!isStr(server.type)) {
+    if (!legacyLocation) return server;
     ctx.warn(
       path,
       "mcp-untyped-entry",
@@ -28,21 +29,26 @@ function convertServer(name: string, server: unknown, ctx: Ctx): Obj | null {
     switch (key) {
       case "enabled":
         // `disabled` defaults to false, so only the non-default value is written.
-        if (value === false) out.disabled = true;
+        if (value === false && !("disabled" in server)) out.disabled = true;
         break;
       case "timeout":
         out.timeout = typeof value === "number" ? { catalog: value, execution: value } : value;
         break;
       case "oauth":
         out.oauth = isObj(value)
-          ? Object.fromEntries(Object.entries(value).map(([k, v]) => [OAUTH_KEYS[k] ?? k, v]))
+          ? mapEntries(value, (k, v) => {
+            if (!Object.hasOwn(OAUTH_KEYS, k)) return null;
+            const canonical = OAUTH_KEYS[k];
+            return Object.hasOwn(value, canonical) ? [] : [[canonical, v]];
+          })
           : value;
         break;
       default:
         out[key] = value;
     }
   }
-  ctx.change(path, "mcp", `Moved to \`mcp.servers.${name}\``);
+  if (legacyLocation) ctx.change(path, "mcp", `Moved to \`mcp.servers.${path.slice("mcp.".length)}\``);
+  else ctx.change(path, "mcp", "Converted legacy MCP server fields.");
   return out;
 }
 
@@ -70,12 +76,20 @@ export function migrateMcp(cfg: Obj, ctx: Ctx) {
 
   for (const [key, value] of Object.entries(src)) {
     if (key === "servers" && isObj(value) && !isStr(value.type)) {
-      servers = value;
+      servers = mapEntries(value, (name, server) => {
+        const mixed = isObj(server) && isStr(server.type) && (
+          "enabled" in server || typeof server.timeout === "number" ||
+          (isObj(server.oauth) && Object.keys(server.oauth).some((k) => Object.hasOwn(OAUTH_KEYS, k)))
+        );
+        if (!mixed) return null;
+        sawV1 = true;
+        return [[name, convertServer(server, ctx, `mcp.servers.${name}`, false)]];
+      });
     } else if (key === "timeout" && isObj(value) && !isStr(value.type)) {
       timeout = { ...value };
     } else {
       sawV1 = true;
-      const converted = convertServer(key, value, ctx);
+      const converted = convertServer(value, ctx, `mcp.${key}`, true);
       if (converted) v1Servers[key] = converted;
     }
   }
@@ -92,13 +106,16 @@ export function migrateMcp(cfg: Obj, ctx: Ctx) {
     );
   }
 
-  const mergedServers: Obj = { ...v1Servers };
-  for (const [name, value] of Object.entries(servers)) {
-    if (name in v1Servers) {
-      ctx.warn(`mcp.servers.${name}`, "v1-v2-conflict", "Defined in both V1 and V2 form; the native V2 entry was kept.");
+  const mergedServers = mergeNamed(v1Servers, servers, (legacy, native, name) => {
+    const path = `mcp.servers.${name}`;
+    if (isObj(legacy) && isObj(native) && isStr(native.type) && legacy.type !== native.type) {
+      ctx.warn(path, "mcp-type-conflict", "Kept the native transport and did not copy transport-specific fields from V1.");
+      const shared = Object.fromEntries(Object.entries(legacy).filter(([key]) => key === "timeout" || key === "disabled"));
+      return fillMissing(shared, native);
     }
-    mergedServers[name] = value;
-  }
+    ctx.warn(path, "v1-v2-conflict", "Defined in both V1 and V2; native values win and missing fields are filled from V1.");
+    return fillMissing(legacy, native);
+  }) as Obj;
 
   const next: Obj = {};
   if (timeout) next.timeout = timeout;

@@ -1,8 +1,7 @@
 import type { Obj } from "../types";
-import { Ctx, canonicalModelRef, isObj, isStr, joinVariant, mapEntries, rekey } from "../util";
-import { v2Wins } from "./agents";
+import { Ctx, canonicalModelRef, isObj, isStr, joinVariant, mapEntries, mergeAliasedMap, rekey } from "../util";
 
-function convertCommand(cmd: unknown, ctx: Ctx, path: string): unknown {
+function convertCommand(cmd: unknown, ctx: Ctx, path: string, legacyMap: boolean): unknown {
   if (!isObj(cmd)) return cmd;
   const out: Obj = {};
   const notes: string[] = [];
@@ -10,11 +9,11 @@ function convertCommand(cmd: unknown, ctx: Ctx, path: string): unknown {
   for (const [key, value] of Object.entries(cmd)) {
     switch (key) {
       case "subtask":
-        out.subagent = value;
+        if (!("subagent" in cmd)) out.subagent = value;
         notes.push("subtask → subagent");
         break;
       case "model": {
-        const model = isStr(value) ? canonicalModelRef(value) : value;
+        const model = legacyMap && !("subagent" in cmd) && isStr(value) ? canonicalModelRef(value) : value;
         const joined = joinVariant(model, cmd.variant);
         out.model = joined;
         if (joined !== value) notes.push("model + variant → model#variant");
@@ -35,13 +34,16 @@ function convertCommand(cmd: unknown, ctx: Ctx, path: string): unknown {
 
 /** `command` becomes `commands`; `subtask` becomes `subagent`. */
 export function migrateCommands(cfg: Obj, ctx: Ctx) {
+  if (isObj(cfg.commands)) {
+    cfg.commands = mapEntries(cfg.commands, (name, c) => [[name, convertCommand(c, ctx, `commands.${name}`, false)]]);
+  }
   if (!("command" in cfg)) return;
   if (!isObj(cfg.command)) {
     ctx.warn("command", "invalid", "Expected a map of commands; it was removed.");
     delete cfg.command;
     return;
   }
-  const converted = mapEntries(cfg.command, (name, c) => [[name, convertCommand(c, ctx, `command.${name}`)]]);
-  rekey(cfg, "command", "commands", converted, v2Wins(ctx, "commands"));
+  const converted = mapEntries(cfg.command, (name, c) => [[name, convertCommand(c, ctx, `command.${name}`, true)]]);
+  rekey(cfg, "command", "commands", converted, mergeAliasedMap(ctx, "commands"));
   ctx.change("command", "commands", "Renamed `command` → `commands`");
 }

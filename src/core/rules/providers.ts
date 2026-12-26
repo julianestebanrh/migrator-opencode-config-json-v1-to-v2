@@ -1,11 +1,5 @@
 import type { Obj } from "../types";
-import { Ctx, canonicalProviderId, isObj, isStr, mapEntries, rekey } from "../util";
-import { v2Wins } from "./agents";
-
-/** Keys that only exist in the native V2 provider shape. */
-const V2_PROVIDER_KEYS = ["package", "settings", "compatibility", "canonical", "headers", "body", "discovery"];
-/** Keys that only exist in the native V2 model shape. */
-const V2_MODEL_KEYS = ["modelID", "capabilities", "settings", "compatibility", "disabled", "body", "type", "package", "realtime", "releaseDate"];
+import { Ctx, canonicalProviderId, fillList, fillMissing, isObj, isStr, mapEntries, mergeAliasedMap, mergeNamed, rekey } from "../util";
 
 /** AI SDK packages get the `aisdk:` prefix in V2. */
 const AI_SDK_PACKAGE = /^@ai-sdk\/|ai-sdk-provider/;
@@ -46,26 +40,21 @@ function convertVariants(variants: unknown, ctx: Ctx, path: string): unknown {
 
 function convertCost(cost: unknown): unknown {
   if (!isObj(cost) || !("cache_read" in cost || "cache_write" in cost)) return cost;
-  const out: Obj = {};
-  let cacheDone = false;
-  for (const [k, v] of Object.entries(cost)) {
-    if (k === "cache_read" || k === "cache_write") {
-      if (!cacheDone) {
-        const cache: Obj = {};
-        if ("cache_read" in cost) cache.read = cost.cache_read;
-        if ("cache_write" in cost) cache.write = cost.cache_write;
-        out.cache = cache;
-        cacheDone = true;
-      }
-    } else out[k] = v;
-  }
-  return out;
+  const legacy: Obj = {};
+  if ("cache_read" in cost) legacy.read = cost.cache_read;
+  if ("cache_write" in cost) legacy.write = cost.cache_write;
+  const firstAlias = Object.keys(cost).find((k) => k === "cache_read" || k === "cache_write");
+  return mapEntries(cost, (key, value) => {
+    if (key === "cache") return [[key, fillMissing(legacy, value)]];
+    if (key === "cache_read" || key === "cache_write") {
+      return key === firstAlias && !("cache" in cost) ? [["cache", legacy]] : [];
+    }
+    return null;
+  });
 }
 
 function convertModel(model: unknown, ctx: Ctx, path: string): unknown {
   if (!isObj(model)) return model;
-  if (V2_MODEL_KEYS.some((k) => k in model) || Array.isArray(model.variants)) return model;
-
   const out: Obj = {};
   const notes: string[] = [];
   let capabilitiesDone = false;
@@ -83,25 +72,28 @@ function convertModel(model: unknown, ctx: Ctx, path: string): unknown {
   for (const [key, value] of Object.entries(model)) {
     switch (key) {
       case "id":
-        out.modelID = value;
+        if (!("modelID" in model)) out.modelID = value;
         notes.push("id → modelID");
         break;
       case "release_date":
-        out.releaseDate = value;
+        if (!("releaseDate" in model)) out.releaseDate = value;
         notes.push("release_date → releaseDate");
         break;
       case "tool_call":
       case "modalities":
         if (!capabilitiesDone) {
           const caps = capabilities();
-          if (Object.keys(caps).length) out.capabilities = caps;
+          if (Object.keys(caps).length && !("capabilities" in model)) out.capabilities = caps;
           capabilitiesDone = true;
           notes.push("tool_call/modalities → capabilities");
         }
         break;
+      case "capabilities":
+        out.capabilities = fillMissing(capabilities(), value);
+        break;
       case "status":
         if (value === "deprecated") {
-          out.disabled = true;
+          if (!("disabled" in model)) out.disabled = true;
           notes.push("status: deprecated → disabled");
         } else {
           ctx.warn(`${path}.status`, "model-field-ignored", `\`status: ${JSON.stringify(value)}\` is ignored by V2 and was removed.`);
@@ -112,12 +104,15 @@ function convertModel(model: unknown, ctx: Ctx, path: string): unknown {
         if (out.cost !== value) notes.push("cost.cache_* → cost.cache");
         break;
       case "options":
-        out.settings = value;
+        if (!("settings" in model)) out.settings = value;
         notes.push("options → settings");
+        break;
+      case "settings":
+        out.settings = fillMissing(model.options, value);
         break;
       case "variants":
         out.variants = convertVariants(value, ctx, `${path}.variants`);
-        notes.push("variants → array");
+        if (isObj(value)) notes.push("variants → array");
         break;
       case "attachment":
       case "reasoning":
@@ -148,7 +143,6 @@ function convertModel(model: unknown, ctx: Ctx, path: string): unknown {
 
 function convertProvider(provider: unknown, ctx: Ctx, path: string): unknown {
   if (!isObj(provider)) return provider;
-  if (V2_PROVIDER_KEYS.some((k) => k in provider)) return provider;
 
   const settings: Obj = {};
   let headers: Obj | undefined;
@@ -170,18 +164,27 @@ function convertProvider(provider: unknown, ctx: Ctx, path: string): unknown {
   for (const [key, value] of Object.entries(provider)) {
     switch (key) {
       case "npm":
-        out.package = convertPackage(value, ctx, `${path}.npm`);
+        if (!("package" in provider)) out.package = convertPackage(value, ctx, `${path}.npm`);
         notes.push("npm → package");
         break;
       case "api":
       case "options":
         if (!requestDone) {
-          if (Object.keys(settings).length) out.settings = settings;
-          if (headers) out.headers = headers;
-          if (compatibility) out.compatibility = compatibility;
+          if (Object.keys(settings).length && !("settings" in provider)) out.settings = settings;
+          if (headers && !("headers" in provider)) out.headers = headers;
+          if (compatibility && !("compatibility" in provider)) out.compatibility = compatibility;
           requestDone = true;
           notes.push(key === "api" ? "api → settings.baseURL" : "options → settings/headers/compatibility");
         }
+        break;
+      case "settings":
+        out.settings = fillMissing(settings, value);
+        break;
+      case "headers":
+        out.headers = fillMissing(headers, value);
+        break;
+      case "compatibility":
+        out.compatibility = fillMissing(compatibility, value);
         break;
       case "models":
         out.models = isObj(value)
@@ -201,8 +204,28 @@ function convertProvider(provider: unknown, ctx: Ctx, path: string): unknown {
   return out;
 }
 
+function mergeModel(legacy: unknown, native: unknown): unknown {
+  const merged = fillMissing(legacy, native);
+  if (isObj(merged) && isObj(legacy) && isObj(native) && Array.isArray(legacy.variants) && Array.isArray(native.variants)) {
+    const id = (entry: unknown) => isObj(entry) && isStr(entry.id) ? entry.id : undefined;
+    merged.variants = fillList(legacy.variants, native.variants, id, fillMissing);
+  }
+  return merged;
+}
+
+function mergeProvider(legacy: unknown, native: unknown): unknown {
+  const merged = fillMissing(legacy, native);
+  if (isObj(merged) && isObj(legacy) && isObj(native) && isObj(legacy.models) && isObj(native.models)) {
+    merged.models = mergeNamed(legacy.models, native.models, mergeModel);
+  }
+  return merged;
+}
+
 /** `provider` becomes `providers`; request settings are split into `settings`, `headers` and `compatibility`. */
 export function migrateProviders(cfg: Obj, ctx: Ctx) {
+  if (isObj(cfg.providers)) {
+    cfg.providers = mapEntries(cfg.providers, (id, p) => [[id, convertProvider(p, ctx, `providers.${id}`)]]);
+  }
   if (!("provider" in cfg)) return;
   if (!isObj(cfg.provider)) {
     ctx.warn("provider", "invalid", "Expected a map of providers; it was left unchanged.");
@@ -223,6 +246,6 @@ export function migrateProviders(cfg: Obj, ctx: Ctx) {
     }
     converted[target] = convertProvider(p, ctx, `provider.${id}`);
   }
-  rekey(cfg, "provider", "providers", converted, v2Wins(ctx, "providers"));
+  rekey(cfg, "provider", "providers", converted, mergeAliasedMap(ctx, "providers", mergeProvider));
   ctx.change("provider", "providers", "Renamed `provider` → `providers`");
 }
