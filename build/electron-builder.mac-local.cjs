@@ -24,11 +24,7 @@ module.exports = {
       optionsForFile: () => ({
         hardenedRuntime: true,
         timestamp: "none",
-        entitlements: [
-          "com.apple.security.cs.allow-jit",
-          // Ad-hoc signatures have no Team ID for Electron's framework checks.
-          "com.apple.security.cs.disable-library-validation",
-        ],
+        entitlements: path.join(__dirname, "entitlements.mac-local.plist"),
       }),
     });
   },
