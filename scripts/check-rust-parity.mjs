@@ -22,7 +22,7 @@ try {
   for (const name of ["types.ts", "diff.ts"]) {
     cpSync(join(project, "src", "core", name), join(temp, "src", "core", name));
   }
-  symlinkSync(join(project, "node_modules"), join(temp, "node_modules"), "dir");
+  symlinkSync(join(project, "node_modules"), join(temp, "node_modules"), process.platform === "win32" ? "junction" : "dir");
   writeFileSync(join(temp, "src", "core", "migrate.ts"), `
 import { deepStrictEqual } from "node:assert";
 import { execFileSync } from "node:child_process";
