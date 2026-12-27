@@ -56,34 +56,38 @@ Behavior-preserving options (on the left pane, only applied when the file actual
 
 ## Develop
 
+The desktop application uses Tauri 2 and the Rust migration core in `rust-core`.
+The webview renders the review and diff; native dialogs select files, and Rust handles
+reading, backups, saving and clipboard writes. The app makes no network requests.
+
+Install Rust, the platform's Tauri prerequisites, Node.js and pnpm, then:
+
 ```bash
-npm install
-npm test            # migration engine and diff tests
-npm run typecheck
-npm start           # build and open the app
+pnpm install --frozen-lockfile
+pnpm test                         # TypeScript baseline and renderer tests
+pnpm typecheck
+pnpm build                        # build the frontend for native Cargo tests
+cargo test --manifest-path rust-core/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml
+pnpm start                        # build the webview and open the desktop app
 ```
 
-The engine is pure TypeScript in `src/core` (no Electron imports) and is bundled into the renderer;
-`src/main` only handles files and dialogs. The renderer is sandboxed with a strict CSP.
+The TypeScript engine in `src/core` remains a regression oracle for the Rust port.
+The Tauri renderer bundle excludes the TypeScript engine. The original Electron
+application can be built from the immutable v0.1.3 checkout for comparisons.
+See the [benchmark and compatibility report](docs/rust-tauri-benchmark.md) for
+measured results and remaining release checks.
 
 ## Package
 
 ```bash
-npm run dist:mac            # release/*.dmg (arm64 and x64)
-npm run dist:mac:local      # release/mac-local/*-local.dmg (for this Mac)
-npm run dist:win            # release/*-win-*.zip (portable, x64 and arm64)
-npm run dist:win:installer  # release/*.exe (NSIS installer)
+pnpm dist:tauri                   # native bundles for the host platform
 ```
 
-The NSIS installer needs `makensis`, which electron-builder ships as an x86_64 binary for macOS, so on
-Apple Silicon without Rosetta build it with the manual GitHub Actions workflow
-(`.github/workflows/build.yml`), which runs each platform on its own runner. The Windows zip needs no installer tooling.
-
-For testing on the Mac that builds the app, use `dist:mac:local`. It signs the app bundle ad hoc and
-verifies the signature before creating the DMG. It does not look up a signing certificate, contact a
-timestamp server, notarize the app, or change Gatekeeper settings. Open the DMG and copy the app to
-Applications. The local DMG is not a substitute for Developer ID signing and notarization when
-distributing a download. On Windows, SmartScreen can warn about unsigned builds.
+Build on the target platform using the Tauri bundler. Generated installers are under
+`src-tauri/target/release/bundle` by default. Signing and distribution are separate
+steps; unsigned builds may trigger operating-system warnings. No publication is
+performed by these commands.
 
 ## License
 

@@ -1,0 +1,4 @@
+# Running a script must never install dependencies implicitly.
+verifyDepsBeforeRun: false
+allowBuilds:
+  esbuild: true

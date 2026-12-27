@@ -1,13 +1,8 @@
 import { diffLines } from "../core/diff";
-import { migrateConfig } from "../core/migrate";
+import { platform } from "./platform";
+import { Latest } from "./latest";
 import type { MigrationResult, ValueSource } from "../core/types";
-import type { MigratorApi } from "../shared/ipc";
-
-declare global {
-  interface Window {
-    migrator: MigratorApi;
-  }
-}
+import type { OpenResult } from "../shared/ipc";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -27,6 +22,8 @@ type ViewName = keyof typeof views;
 let sourcePath: string | undefined;
 let current: MigrationResult | null = null;
 let reviewedText = "";
+let saving = false;
+const latest = new Latest();
 const choices = new Map<string, ValueSource>();
 type ChoiceFocus = { id: string; value: ValueSource };
 
@@ -251,24 +248,43 @@ function setStatus(parts: Array<Node | string>, error = false) {
 
 /* ---------- migration ---------- */
 
-function refresh(focus?: ChoiceFocus) {
+async function refresh(focus?: ChoiceFocus) {
   window.clearTimeout(timer);
   const text = source.value;
-  reviewedText = text;
+  const revision = latest.begin();
+  $("result-views").setAttribute("aria-busy", String(!!text.trim()));
+  current = null;
+  btnCopy.disabled = true;
+  btnSave.disabled = true;
   if (!text.trim()) {
-    current = null;
     source.classList.remove("invalid");
   } else {
-    current = migrateConfig(text, { keepExternalDirectoryAsk: optExternal.checked, keepTodos: optTodo.checked }, choices);
-    source.classList.toggle("invalid", !current.ok);
+    try {
+      const result = await platform.migrate(text, {
+        keepExternalDirectoryAsk: optExternal.checked, keepTodos: optTodo.checked,
+      }, new Map(choices));
+      if (!latest.isCurrent(revision)) return;
+      current = result;
+      source.classList.toggle("invalid", !result.ok);
+    } catch (error) {
+      if (!latest.isCurrent(revision)) return;
+      $("result-views").setAttribute("aria-busy", "false");
+      renderReview(null);
+      renderResult(null);
+      renderDiff(null);
+      setStatus([`Migration failed: ${String(error)}`], true);
+      return;
+    }
   }
+  $("result-views").setAttribute("aria-busy", "false");
+  reviewedText = text;
   renderReview(current, focus);
   renderResult(current);
   renderDiff(current);
 
   const ready = !!current && current.ok && !current.alreadyCompatible;
   btnCopy.disabled = !ready;
-  btnSave.disabled = !ready;
+  btnSave.disabled = !ready || saving;
 
   if (current?.ok && !current.alreadyCompatible) {
     setStatus(["Ready. Saving suggests ", el("code", { text: "<name>.v2.json(c)" }), " next to the original and never overwrites without a backup."]);
@@ -290,6 +306,7 @@ const schedule = () => {
 /* ---------- file loading ---------- */
 
 function load(text: string, path?: string, name?: string) {
+  latest.invalidate();
   choices.clear();
   source.value = text;
   sourcePath = path;
@@ -297,26 +314,29 @@ function load(text: string, path?: string, name?: string) {
   if (name) setStatus(["Loaded ", el("b", { text: name }), "."]);
 }
 
-async function loadFromResult(p: ReturnType<MigratorApi["openFile"]>) {
-  const res = await p;
+const loads = new Latest();
+function acceptLoaded(res: OpenResult) {
   if (!res.ok) return setStatus([res.error], true);
   if ("canceled" in res) return;
   load(res.file.text, res.file.path, res.file.name);
 }
 
-$("btn-open").addEventListener("click", () => void loadFromResult(window.migrator.openFile()));
-
-btnGlobal.addEventListener("click", async () => {
-  const [first] = await window.migrator.globalConfigs();
-  if (first) load(first.text, first.path, first.name);
-});
-
-void window.migrator.globalConfigs().then((found) => {
-  if (found.length) {
-    btnGlobal.hidden = false;
-    btnGlobal.title = found[0]!.path;
+async function loadFromResult(p: Promise<OpenResult>) {
+  const revision = loads.begin();
+  try {
+    const res = await p;
+    if (loads.isCurrent(revision)) acceptLoaded(res);
+  } catch (error) {
+    if (loads.isCurrent(revision)) setStatus([String(error)], true);
   }
-});
+}
+
+$("btn-open").addEventListener("click", () => void loadFromResult(platform.openFile()));
+
+btnGlobal.addEventListener("click", () => void loadFromResult(platform.openGlobal()));
+
+void platform.hasGlobal().then((found) => { btnGlobal.hidden = !found; }).catch(() => {});
+platform.onDrop((result) => { loads.invalidate(); acceptLoaded(result); });
 
 /* ---------- drag and drop ---------- */
 
@@ -341,20 +361,38 @@ window.addEventListener("drop", (e) => {
   document.body.classList.remove("dragging");
   const file = e.dataTransfer?.files[0];
   if (!file) return;
-  void loadFromResult(window.migrator.readFile(window.migrator.pathForFile(file)));
+  const pending = platform.readDrop(file);
+  if (pending) void loadFromResult(pending);
 });
 
 /* ---------- actions ---------- */
 
 btnCopy.addEventListener("click", async () => {
   if (!current?.ok) return;
-  await navigator.clipboard.writeText(current.output);
-  setStatus(["Copied the V2 config to the clipboard."]);
+  const revision = latest.begin();
+  try {
+    await platform.copy(current.output);
+    if (latest.isCurrent(revision)) setStatus(["Copied the V2 config to the clipboard."]);
+  } catch (error) {
+    if (latest.isCurrent(revision)) setStatus([`Copy failed: ${String(error)}`], true);
+  }
 });
 
 btnSave.addEventListener("click", async () => {
-  if (!current?.ok) return;
-  const res = await window.migrator.saveFile({ content: current.output, sourcePath });
+  if (!current?.ok || saving) return;
+  const revision = latest.begin();
+  saving = true;
+  btnSave.disabled = true;
+  let res;
+  try { res = await platform.saveFile({ content: current.output, sourcePath }); }
+  catch (error) {
+    if (latest.isCurrent(revision)) setStatus([String(error)], true);
+    return;
+  } finally {
+    saving = false;
+    btnSave.disabled = !current?.ok || current.alreadyCompatible;
+  }
+  if (!latest.isCurrent(revision)) return;
   if (!res.ok) return setStatus([res.error], true);
   if ("canceled" in res) return;
   const parts: Array<Node | string> = ["Saved ", el("code", { text: res.path })];
@@ -376,6 +414,10 @@ btnSave.addEventListener("click", async () => {
 });
 
 source.addEventListener("input", () => {
+  latest.invalidate();
+  $("result-views").setAttribute("aria-busy", "true");
+  loads.invalidate();
+  current = null;
   choices.clear();
   btnCopy.disabled = true;
   btnSave.disabled = true;

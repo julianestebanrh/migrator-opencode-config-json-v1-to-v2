@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>OpenCode config migrator</title>
@@ -67,7 +67,7 @@
           <button role="tab" id="tab-result" aria-controls="view-result" aria-selected="false" tabindex="-1">V2 config</button>
           <button role="tab" id="tab-diff" aria-controls="view-diff" aria-selected="false" tabindex="-1">Diff</button>
         </div>
-        <div class="views">
+        <div class="views" id="result-views" aria-busy="false">
           <div id="view-review" role="tabpanel" aria-labelledby="tab-review" class="view"></div>
           <div id="view-result" role="tabpanel" aria-labelledby="tab-result" class="view" hidden></div>
           <div id="view-diff" role="tabpanel" aria-labelledby="tab-diff" class="view" hidden></div>

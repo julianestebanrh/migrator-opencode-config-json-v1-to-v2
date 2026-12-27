@@ -198,3 +198,16 @@ body.dragging .drop-veil { display: grid; }
 @media (prefers-reduced-motion: no-preference) {
   .btn, .tabs button { transition: border-color 0.12s, color 0.12s, filter 0.12s; }
 }
+
+/* Keep the editor usable at narrower desktop window sizes. */
+@media (max-width: 850px) {
+  .panes { padding: 8px 10px; gap: 8px; }
+  .pane-head { flex-wrap: wrap; }
+  .conflict-options { grid-template-columns: 1fr; }
+  .options { gap: 5px; padding: 6px 12px; }
+  .opt small { font-size: 11px; }
+}
+@media (max-height: 640px) and (max-width: 850px) {
+  .options .opt small { display: none; }
+  .editor { min-height: 80px; }
+}
