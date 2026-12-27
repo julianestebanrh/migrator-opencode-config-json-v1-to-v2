@@ -45,7 +45,7 @@ fn opened(path: &std::path::Path) -> OpenResult {
 #[tauri::command]
 async fn migrate_config(text: String, options: Value, choices: Value) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        opencode_migrator_core::migrate_config(&text, &options, &choices)
+        opencode_migrator_core::migrate_wire(&text, &options, &choices)
     })
     .await
     .map_err(|e| e.to_string())

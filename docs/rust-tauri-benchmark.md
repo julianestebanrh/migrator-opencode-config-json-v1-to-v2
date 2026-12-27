@@ -24,11 +24,28 @@ Both app bundles were ad-hoc signed. The release build of Electron came from the
 
 Electron engine timings used the packaged runtime (embedded Node v24.24.0). Rust was compiled in release mode. Indexed conflict deduplication and a standard JSON fast path reduced the larger Rust workload from roughly 2.16 ms to roughly 1.30 ms. The Rust engine is still slower than Electron's TypeScript engine on both samples. The shorter app start and smaller bundle are separate results.
 
+### Unicode correction and follow-up engine measurement
+
+An additional pass skips numeric-key sorting for ordinary objects and reuses
+the serialized output when the compatibility presets did not modify the config.
+In five interleaved runs per release binary on the same Apple Silicon host,
+the larger workload improved from **1.2422 ms to 1.1878 ms** (median of run
+medians, **4.4%**). The smaller workload was **0.0619 ms vs 0.0597 ms** and
+varied too much to draw a strong conclusion. Earlier bundle and launch numbers
+refer to the original preview; they were not remeasured for this correction.
+
 ## Compatibility and release status
 
 - The existing 84 tests also pass against the Rust fixture CLI, with strict results compared to the v0.1.3 oracle. The native UI was exercised with synthetic text, V2 defaults, switching to V1, JSON/Diff refresh, and Save activation. Backup operations were exercised in temporary directories.
-- The port rejects standalone escaped UTF-16 surrogate code units such as `\uD800` with a parsing error, where the old JavaScript engine accepted them. Valid pairs work; rejected input is not saved or silently altered. This remains a parity gap.
-- Windows and Intel macOS packages and runtime benchmarks have not been run. The local macOS preview is not notarized. Do not publish this candidate as feature-complete.
+- Standalone escaped UTF-16 code units such as `\uD800` now round-trip on the
+  CLI-to-browser path. The correction was checked in 126 additional exact
+  comparisons with v0.1.3, including valid pairs, private-use characters,
+  diagnostics and conflict override replay. The Apple Silicon webview was
+  exercised with synthetic conflicts containing standalone escapes.
+- The manual workflow is configured to test and package on native Windows x64
+  and macOS Intel runners. Those jobs and native runtime benchmarks have not
+  been run. The original local macOS preview is not notarized. Do not publish
+  this candidate before target-platform validation.
 
 ## Reproduce the checks
 

@@ -1,3 +1,5 @@
+mod unicode;
+
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -19,16 +21,22 @@ fn remove(v: &mut Value, k: &str) {
         o.shift_remove(k);
     }
 }
+fn might_be_index(key: &str) -> bool {
+    key.as_bytes().first().is_some_and(u8::is_ascii_digit)
+}
+fn index_order(key: &str) -> u32 {
+    if !might_be_index(key) || (key.len() > 1 && key.starts_with('0')) {
+        return u32::MAX;
+    }
+    key.parse::<u32>().unwrap_or(u32::MAX)
+}
 fn entries(v: &Value) -> Vec<(String, Value)> {
     let Some(o) = obj(v) else { return vec![] };
     let mut e: Vec<_> = o.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     // JavaScript enumerates array-index keys before other keys.
-    e.sort_by_key(|(k, _)| {
-        k.parse::<u32>()
-            .ok()
-            .filter(|n| *n != u32::MAX && n.to_string() == *k)
-            .unwrap_or(u32::MAX)
-    });
+    if o.keys().any(|k| might_be_index(k)) {
+        e.sort_by_key(|(k, _)| index_order(k));
+    }
     e
 }
 fn child(p: &[String], k: &str) -> Vec<String> {
@@ -113,6 +121,28 @@ fn indentation(out: &mut String, level: usize) {
         out.push_str("  ");
     }
 }
+fn write_members<'a>(
+    entries: impl Iterator<Item = (&'a String, &'a Value)>,
+    indent: Option<usize>,
+    level: usize,
+    out: &mut String,
+) {
+    for (i, (key, item)) in entries.enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        if indent.is_some() {
+            out.push('\n');
+            indentation(out, level + 1);
+        }
+        write_string(key, out);
+        out.push(':');
+        if indent.is_some() {
+            out.push(' ');
+        }
+        serialize_js(item, indent, level + 1, out);
+    }
+}
 fn serialize_js(v: &Value, indent: Option<usize>, level: usize, out: &mut String) {
     match v {
         Value::Number(_) => out.push_str(&js_number(v)),
@@ -135,28 +165,13 @@ fn serialize_js(v: &Value, indent: Option<usize>, level: usize, out: &mut String
             out.push(']');
         }
         Value::Object(o) => {
-            let mut keys: Vec<_> = o.keys().collect();
-            keys.sort_by_key(|k| {
-                k.parse::<u32>()
-                    .ok()
-                    .filter(|n| *n != u32::MAX && n.to_string() == ***k)
-                    .unwrap_or(u32::MAX)
-            });
             out.push('{');
-            for (i, k) in keys.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                if indent.is_some() {
-                    out.push('\n');
-                    indentation(out, level + 1);
-                }
-                write_string(k, out);
-                out.push(':');
-                if indent.is_some() {
-                    out.push(' ');
-                }
-                serialize_js(&o[*k], indent, level + 1, out);
+            if o.keys().any(|k| might_be_index(k)) {
+                let mut entries: Vec<_> = o.iter().collect();
+                entries.sort_by_key(|(k, _)| index_order(k));
+                write_members(entries.into_iter(), indent, level, out);
+            } else {
+                write_members(o.iter(), indent, level, out);
             }
             if !o.is_empty() && indent.is_some() {
                 out.push('\n');
@@ -171,13 +186,13 @@ fn serialize_js(v: &Value, indent: Option<usize>, level: usize, out: &mut String
 fn fmt(v: &Value) -> String {
     let mut out = String::new();
     serialize_js(v, None, 0, &mut out);
-    out
+    unicode::restore_json(out)
 }
 fn pretty(v: &Value) -> String {
     let mut out = String::new();
     serialize_js(v, Some(2), 0, &mut out);
     out.push('\n');
-    out
+    unicode::restore_json(out)
 }
 fn unique(n: &[&str]) -> String {
     let mut seen = HashSet::new();
@@ -282,7 +297,7 @@ impl<'a> Ctx<'a> {
         if a.is_object() != b.is_object() || a.is_array() != b.is_array() {
             return b.clone();
         }
-        let id = serde_json::to_string(p).unwrap();
+        let id = unicode::restore_json(serde_json::to_string(p).unwrap());
         if let Some(ch) = self.choices {
             return ch.get(&id).cloned().unwrap_or_else(|| b.clone());
         }
@@ -2031,7 +2046,11 @@ impl<'a> Parser<'a> {
                     {
                         Token::Str(Value::String(raw[1..raw.len() - 1].to_owned()))
                     } else {
-                        match serde_json::from_str::<Value>(raw) {
+                        match serde_json::from_str::<Value>(raw).or_else(|original| {
+                            unicode::repair_string(raw)
+                                .and_then(|safe| serde_json::from_str::<Value>(&safe).ok())
+                                .ok_or(original)
+                        }) {
                             Ok(v) => Token::Str(v),
                             Err(e) => {
                                 if e.to_string().contains("unicode") {
@@ -2259,9 +2278,14 @@ pub fn migrate_config(text: &str, options: &Value, choices: &Value) -> Value {
     } else {
         (default_cfg, default_ctx)
     };
-    let migrated = pretty(&cfg) != baseline;
+    let mut output = pretty(&cfg);
+    let migrated = output != baseline;
     if migrated {
+        let before = ctx.changes.len();
         preserve(&mut cfg, &mut ctx);
+        if ctx.changes.len() != before {
+            output = pretty(&cfg);
+        }
     }
     info(&cfg, &mut ctx);
     if migrated && comments {
@@ -2271,5 +2295,22 @@ pub fn migrate_config(text: &str, options: &Value, choices: &Value) -> Value {
             "Comments are not preserved in the migrated file. Keep the original as a reference.",
         );
     }
-    json!({"ok":true,"output":if migrated {pretty(&cfg)}else{baseline.clone()},"baseline":baseline,"changes":ctx.changes,"notices":ctx.notices,"conflicts":selected,"alreadyCompatible":!migrated})
+    json!({"ok":true,"output":output,"baseline":baseline,"changes":ctx.changes,"notices":ctx.notices,"conflicts":selected,"alreadyCompatible":!migrated})
+}
+
+/// Migrate a browser/CLI request. For ordinary Unicode, return a JSON object.
+/// If the result contains escaped standalone UTF-16 code units, return the
+/// serialized JSON text as a string so the caller can parse it losslessly.
+pub fn migrate_wire(text: &str, options: &Value, choices: &Value) -> Value {
+    if !text.contains("\\u") {
+        return migrate_config(text, options, choices);
+    }
+    unicode::with_codec(text, || {
+        let result = migrate_config(text, options, choices);
+        if !unicode::was_repaired() {
+            return result;
+        }
+        let encoded = serde_json::to_string(&result).expect("serialize migration result");
+        Value::String(unicode::restore_json(encoded))
+    })
 }

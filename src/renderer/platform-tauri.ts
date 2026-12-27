@@ -14,9 +14,14 @@ declare global {
 const invoke = <T>(command: string, args?: Record<string, unknown>) => window.__TAURI__.core.invoke<T>(command, args);
 
 export const platform: Platform = {
-  migrate: (text, options, choices) => invoke<MigrationResult>("migrate_config", {
-    text, options, choices: Object.fromEntries(choices),
-  }),
+  async migrate(text, options, choices) {
+    const result = await invoke<MigrationResult | string>("migrate_config", {
+      text, options, choices: Object.fromEntries(choices),
+    });
+    // JavaScript can decode escaped standalone UTF-16 code units that Rust
+    // strings cannot store. The native side returns wire text for these cases.
+    return typeof result === "string" ? JSON.parse(result) as MigrationResult : result;
+  },
   openFile: () => invoke<OpenResult>("open_file"),
   hasGlobal: () => invoke<boolean>("has_global"),
   openGlobal: () => invoke<OpenResult>("open_global"),
