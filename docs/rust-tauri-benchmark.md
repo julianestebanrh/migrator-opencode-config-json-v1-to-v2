@@ -22,7 +22,7 @@ Both app bundles were ad-hoc signed. The release build of Electron came from the
 | Migration engine, 1,466 B, median / p95 | 0.038 / 0.073 ms | 0.0897 / 0.1027 ms |
 | Migration engine, 35,426 B, median / p95 | 0.673 / 0.777 ms | 1.303 / 1.330 ms |
 
-Electron engine timings used the packaged runtime (embedded Node v24.24.0). Rust was compiled in release mode. Indexed conflict deduplication and a standard JSON fast path reduced the larger Rust workload from roughly 2.16 ms to roughly 1.30 ms. The Rust engine is still slower than Electron's TypeScript engine on both samples. The shorter app start and smaller bundle are separate results.
+Electron engine timings used the packaged runtime (embedded Node v24.24.0). Rust was compiled in release mode. Indexed conflict deduplication and a standard JSON fast path reduced the larger Rust workload from roughly 2.16 ms to roughly 1.30 ms. The Rust preview was still slower than Electron's TypeScript engine on both samples. The shorter app start and smaller bundle are separate results.
 
 ### Unicode correction and follow-up engine measurement
 
@@ -68,6 +68,27 @@ different measurements.
   checks. The Mac apps are ad-hoc signed and not notarized. The Apple Silicon
   preview was manually opened and tested with Unicode; interactive installation
   or startup on Windows and Mac Intel was not tested.
+
+## Engine optimization after v0.1.4 (unreleased)
+
+The engine now moves owned JSON values through the merge and builds result
+arrays directly, avoiding deep clones and reserialization. The existing
+conversion order, conflict replay and Unicode wire format are unchanged.
+
+Compared on the same Apple Silicon Mac using Electron 45.8.2 for the v0.1.3
+TypeScript engine and release builds for both Rust binaries. The Rust
+baseline is `456ea97`. Each engine ran nine times with rotating run order,
+30 warm-up calls and 300 timed calls per workload. The table reports the
+median of the nine per-run medians; lower is better.
+
+| Synthetic mixed input | Electron v0.1.3 | Rust before | Rust after | Lower latency vs Electron |
+| --- | ---: | ---: | ---: | ---: |
+| 1,466 B (10 agents) | 0.0360 ms | 0.0597 ms | **0.0294 ms** | 18% |
+| 35,426 B (250 agents) | 0.6490 ms | 1.1863 ms | **0.5584 ms** | 14% |
+
+These tests time conversion only. They do not measure UI rendering, IPC,
+installer size, startup, or performance on other hardware. The optimization
+has not been released.
 
 ## Reproduce the checks
 

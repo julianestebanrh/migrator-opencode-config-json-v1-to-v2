@@ -1,5 +1,5 @@
 use opencode_migrator_core::migrate_config;
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[test]
 fn converts_legacy_permission_in_order() {
@@ -79,4 +79,44 @@ fn decimal_ties_follow_ecmascript_rounding() {
         result["baseline"],
         "{\n  \"number\": 790826989803463.2\n}\n"
     );
+}
+
+#[test]
+fn moved_agent_maps_keep_numeric_conflict_order_and_mode_fields() {
+    let source = r#"{
+        "agent": {
+            "z": {"prompt":"legacy z"},
+            "10": {"prompt":"legacy ten"},
+            "2": {"prompt":"legacy two"}
+        },
+        "mode": {"2":{"prompt":"mode two","description":"from mode"}},
+        "agents": {
+            "10":{"system":"native ten"},
+            "z":{"system":"native z"},
+            "2":{"system":"native two"}
+        }
+    }"#;
+    let opts = json!({"keepExternalDirectoryAsk":false});
+    let initial = migrate_config(source, &opts, &json!({}));
+    let ids: Vec<_> = initial["conflicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|conflict| conflict["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            r#"["agents","2","system"]"#,
+            r#"["agents","10","system"]"#,
+            r#"["agents","z","system"]"#
+        ]
+    );
+    let selected = migrate_config(source, &opts, &json!({(ids[0]):"v1"}));
+    let output: Value = serde_json::from_str(selected["output"].as_str().unwrap()).unwrap();
+    assert_eq!(output["agents"]["2"]["system"], "legacy two");
+    assert_eq!(output["agents"]["2"]["description"], "from mode");
+    assert_eq!(output["agents"]["2"]["mode"], "primary");
+    assert_eq!(output["agents"]["10"]["system"], "native ten");
+    assert_eq!(selected["conflicts"][0]["selected"], "v1");
 }
