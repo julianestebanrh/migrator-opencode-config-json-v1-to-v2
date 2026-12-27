@@ -14,6 +14,32 @@ Open or paste a V1 or mixed V1/V2 config and the result updates live:
 Saving suggests `<name>.v2.json(c)` next to the original. Overwriting an existing file first keeps a
 `.v1.bak` copy. Nothing leaves your machine: the app makes no network requests.
 
+## Install and use
+
+1. Download the matching installer from the [latest release](https://github.com/julianestebanrh/migrator-opencode-config-json-v1-to-v2/releases/latest).
+   - **Mac Apple Silicon:** open the arm64 DMG and drag the app to **Applications**.
+   - **Mac Intel:** use the x64 DMG and follow the same steps.
+   - **Windows x64:** run the x64 setup EXE. Windows may need to install the WebView2 runtime if it isn't already available.
+2. Open a V1 or mixed V1/V2 config with **Open file**, drag it into the app, or paste its contents.
+3. In **Review**, confirm changes and choose the values to keep. **V2** is the default. Any selected V1 value still uses the V2 property name.
+4. Check **Diff**, then choose **Save as…**. Keep the original until you've tested the V2 config in OpenCode.
+
+The Mac builds are ad-hoc signed, not notarized. Windows installers are unsigned.
+The app migrates configurations locally; the Windows installer may need internet access to install WebView2.
+
+## Rust and Electron versions
+
+Version **0.1.4** is the first release built with Rust and Tauri. The interface
+still uses TypeScript, HTML and CSS, but the packaged app no longer embeds
+Electron or Chromium. See [Architecture](docs/architecture.md) for the project
+structure and [Benchmarks](docs/rust-tauri-benchmark.md) for size, startup and
+migration timings measured separately.
+
+New work goes to `main`. The former Electron default branch is preserved as
+`legacy/electron`. The last published Electron version is
+[v0.1.3](https://github.com/julianestebanrh/migrator-opencode-config-json-v1-to-v2/releases/tag/v0.1.3);
+use tag `v0.1.3` to build that exact version.
+
 ## What it converts
 
 | V1 | V2 |

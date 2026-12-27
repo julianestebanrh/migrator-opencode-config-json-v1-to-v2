@@ -34,6 +34,24 @@ medians, **4.4%**). The smaller workload was **0.0619 ms vs 0.0597 ms** and
 varied too much to draw a strong conclusion. Earlier bundle and launch numbers
 refer to the original preview; they were not remeasured for this correction.
 
+## Published installer sizes: v0.1.3 vs v0.1.4
+
+These are the actual download sizes of the published assets, not installed sizes.
+Installer packaging and compression differ between releases. Values in MB are decimal.
+
+| Target | Electron v0.1.3 | Rust/Tauri v0.1.4 | Reduction |
+| --- | ---: | ---: | ---: |
+| Apple Silicon DMG | 117,228,058 B | 3,911,074 B | 96.7% |
+| Mac Intel DMG | 124,573,304 B | 3,736,962 B | 97.0% |
+| Windows x64 NSIS | 121,536,799 B | 2,307,812 B | 98.1% |
+
+The Apple Silicon preview on this machine showed roughly **95% less installed
+space** and a **19% shorter time to first window**. Startup was not remeasured
+for the tagged release or on the other platforms. The Rust conversion
+microbenchmark improved with optimization but remains slower than the
+TypeScript engine for the tested workloads; startup and migration latency are
+different measurements.
+
 ## Compatibility and release status
 
 - The existing 84 tests also pass against the Rust fixture CLI, with strict results compared to the v0.1.3 oracle. The native UI was exercised with synthetic text, V2 defaults, switching to V1, JSON/Diff refresh, and Save activation. Backup operations were exercised in temporary directories.
@@ -42,10 +60,14 @@ refer to the original preview; they were not remeasured for this correction.
   comparisons with v0.1.3, including valid pairs, private-use characters,
   diagnostics and conflict override replay. The Apple Silicon webview was
   exercised with synthetic conflicts containing standalone escapes.
-- The manual workflow is configured to test and package on native Windows x64
-  and macOS Intel runners. Those jobs and native runtime benchmarks have not
-  been run. The original local macOS preview is not notarized. Do not publish
-  this candidate before target-platform validation.
+- The [v0.1.4 run](https://github.com/julianestebanrh/migrator-opencode-config-json-v1-to-v2/actions/runs/52145226273)
+  passed on native Windows x64 and Mac Intel. The hosted Apple Silicon job was
+  still queued, so the published Apple Silicon DMG was built and tested locally
+  from the same commit instead, and the queued job was cancelled.
+- All three published installers passed integrity, architecture and version
+  checks. The Mac apps are ad-hoc signed and not notarized. The Apple Silicon
+  preview was manually opened and tested with Unicode; interactive installation
+  or startup on Windows and Mac Intel was not tested.
 
 ## Reproduce the checks
 
