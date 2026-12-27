@@ -3,6 +3,11 @@ name: Build installers
 # Manual, build-only workflow. It does not create tags or publish releases.
 on:
   workflow_dispatch:
+    inputs:
+      apple_silicon:
+        description: Also test and package Apple Silicon
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -12,20 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bundle: dmg
-            fixture: target/debug/migrate-fixture
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            bundle: dmg
-            fixture: target/debug/migrate-fixture
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundle: nsis
-            fixture: target/debug/migrate-fixture.exe
-    runs-on: ${{ matrix.os }}
+        target: ${{ fromJSON(inputs.apple_silicon && '["aarch64-apple-darwin","x86_64-apple-darwin","x86_64-pc-windows-msvc"]' || '["x86_64-apple-darwin","x86_64-pc-windows-msvc"]') }}
+    runs-on: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'windows-latest' || matrix.target == 'x86_64-apple-darwin' && 'macos-15-intel' || 'macos-latest' }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       APPLE_SIGNING_IDENTITY: '-'
@@ -45,9 +38,9 @@ jobs:
       - run: pnpm run build
       - run: cargo test --locked --manifest-path rust-core/Cargo.toml
       - run: cargo build --locked --manifest-path rust-core/Cargo.toml --bin migrate-fixture
-      - run: node scripts/check-rust-parity.mjs "${{ matrix.fixture }}"
+      - run: node scripts/check-rust-parity.mjs "target/debug/migrate-fixture${{ runner.os == 'Windows' && '.exe' || '' }}"
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-      - run: pnpm exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}
+      - run: pnpm exec tauri build --target ${{ matrix.target }} --bundles ${{ runner.os == 'Windows' && 'nsis' || 'dmg' }}
       - uses: actions/upload-artifact@v4
         with:
           name: tauri-${{ matrix.target }}
