@@ -144,9 +144,12 @@ function renderReview(res: MigrationResult | null, focus?: ChoiceFocus) {
       const field = el("fieldset", { class: "conflict" }, el("legend", { text: path }));
       const options = el("div", { class: "conflict-options" });
       for (const value of ["v2", "v1"] as const) {
+        const isV2 = value === "v2";
+        const title = isV2 ? "Keep V2 value" : "Use V1 value";
         const radio = el("input");
         radio.type = "radio";
         radio.name = `conflict-${conflict.id}`;
+        radio.setAttribute("aria-label", isV2 ? `${title} (default)` : title);
         radio.checked = conflict.selected === value;
         if (focus?.id === conflict.id && focus.value === value) focusTarget = radio;
         radio.addEventListener("change", () => {
@@ -155,9 +158,11 @@ function renderReview(res: MigrationResult | null, focus?: ChoiceFocus) {
           else choices.delete(conflict.id);
           refresh({ id: conflict.id, value });
         });
+        const selected = el("span", { class: "choice-state", text: "Selected" });
+        selected.setAttribute("aria-hidden", "true");
         const choice = el("label", { class: "conflict-option" },
-          el("span", { class: "conflict-label" }, radio,
-            el("strong", { text: value === "v2" ? "Keep V2 value" : "Use V1 value" })),
+          el("span", { class: "conflict-label" }, radio, el("strong", { text: title }),
+            ...(isV2 ? [el("span", { class: "choice-default", text: "Default" })] : []), selected),
           el("pre", { text: JSON.stringify(conflict[value], null, 2) }),
         );
         options.append(choice);
@@ -165,8 +170,8 @@ function renderReview(res: MigrationResult | null, focus?: ChoiceFocus) {
       field.append(options);
       list.append(field);
     }
-    v.append(el("section", { class: "group conflicts" }, el("h3", { text: "Choose conflicting values" }),
-      el("p", { text: "V2 values are selected by default. The V2 property stays the same. See Diff before saving." }), list));
+    v.append(el("section", { class: "group conflicts" }, el("h3", { text: "Choose which values to keep" }),
+      el("p", { text: "Choose a value for each V2 property below. V2 is selected by default. Check Diff before saving." }), list));
   }
 
   const group = (title: string, items: Array<{ path: string; message: string }>, kind: "warn" | "info") => {
