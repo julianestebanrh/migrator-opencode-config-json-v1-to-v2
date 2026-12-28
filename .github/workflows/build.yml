@@ -33,6 +33,32 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: rustup target add ${{ matrix.target }}
+      - name: Identify Cargo cache environment
+        id: cargo-context
+        shell: bash
+        run: |
+          rust_hash=$(rustc -vV | awk '$1 == "commit-hash:" { sub(/\r$/, "", $2); print $2 }')
+          test -n "$rust_hash"
+          cargo_home=$(node -p 'process.env.CARGO_HOME || require("node:path").join(require("node:os").homedir(), ".cargo")')
+          printf 'rust=%s-%s-%s\ncargo-home=%s\n' "$rust_hash" "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$cargo_home" >> "$GITHUB_OUTPUT"
+      - name: Cache Cargo dependencies and compiled crates
+        id: cargo-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          # Both crates use the same target directory. Exclude incremental state and installer bundles.
+          path: |
+            ${{ steps.cargo-context.outputs.cargo-home }}/registry/index
+            ${{ steps.cargo-context.outputs.cargo-home }}/registry/cache
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+            target/release/.fingerprint
+            target/release/build
+            target/release/deps
+            target/${{ matrix.target }}/release/.fingerprint
+            target/${{ matrix.target }}/release/build
+            target/${{ matrix.target }}/release/deps
+          key: cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ steps.cargo-context.outputs.rust }}-${{ hashFiles('rust-core/Cargo.toml', 'rust-core/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock') }}
       - run: pnpm run typecheck
       - run: pnpm test
       - run: pnpm run build
