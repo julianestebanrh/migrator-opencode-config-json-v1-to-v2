@@ -8,6 +8,10 @@ on:
         description: Also test and package Apple Silicon
         type: boolean
         default: true
+      apple_silicon_cross_source:
+        description: Build only Apple Silicon on Intel from release/vX.Y.Z@<full commit SHA>
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -17,15 +21,39 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(inputs.apple_silicon && '["aarch64-apple-darwin","x86_64-apple-darwin","x86_64-pc-windows-msvc"]' || '["x86_64-apple-darwin","x86_64-pc-windows-msvc"]') }}
-    runs-on: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'windows-latest' || matrix.target == 'x86_64-apple-darwin' && 'macos-15-intel' || 'macos-latest' }}
+        target: ${{ fromJSON(inputs.apple_silicon_cross_source != '' && '["aarch64-apple-darwin"]' || (inputs.apple_silicon && '["aarch64-apple-darwin","x86_64-apple-darwin","x86_64-pc-windows-msvc"]' || '["x86_64-apple-darwin","x86_64-pc-windows-msvc"]')) }}
+    runs-on: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'windows-latest' || (matrix.target == 'x86_64-apple-darwin' || inputs.apple_silicon_cross_source != '') && 'macos-15-intel' || 'macos-latest' }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       APPLE_SIGNING_IDENTITY: '-'
     steps:
+      - name: Validate Apple Silicon release source
+        id: cross-source
+        if: inputs.apple_silicon_cross_source != ''
+        shell: bash
+        env:
+          CROSS_SOURCE: ${{ inputs.apple_silicon_cross_source }}
+        run: |
+          if [[ ! "$CROSS_SOURCE" =~ ^(release/v[0-9]+[.][0-9]+[.][0-9]+)@([0-9a-f]{40})$ ]]; then
+            echo "::error::Use release/vX.Y.Z@<full commit SHA> for an Apple Silicon cross-build."
+            exit 1
+          fi
+          printf 'ref=refs/heads/%s\nsha=%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
+          ref: ${{ steps.cross-source.outputs.ref || github.sha }}
           persist-credentials: false
+      - name: Verify Apple Silicon build source
+        if: inputs.apple_silicon_cross_source != ''
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ steps.cross-source.outputs.sha }}
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$EXPECTED_SHA" || "$(uname -m)" != x86_64 ]]; then
+            echo "::error::The source commit or Intel build host did not match the requested cross-build."
+            exit 1
+          fi
+          printf 'Verified Apple Silicon source on Intel: %s\n' "$EXPECTED_SHA"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -33,6 +61,32 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: rustup target add ${{ matrix.target }}
+      - name: Identify Cargo cache environment
+        id: cargo-context
+        shell: bash
+        run: |
+          rust_hash=$(rustc -vV | awk '$1 == "commit-hash:" { sub(/\r$/, "", $2); print $2 }')
+          test -n "$rust_hash"
+          cargo_home=$(node -p 'process.env.CARGO_HOME || require("node:path").join(require("node:os").homedir(), ".cargo")')
+          printf 'rust=%s-%s-%s\ncargo-home=%s\n' "$rust_hash" "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$cargo_home" >> "$GITHUB_OUTPUT"
+      - name: Cache Cargo dependencies and compiled crates
+        id: cargo-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          # Both crates use the same target directory. Exclude incremental state and installer bundles.
+          path: |
+            ${{ steps.cargo-context.outputs.cargo-home }}/registry/index
+            ${{ steps.cargo-context.outputs.cargo-home }}/registry/cache
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+            target/release/.fingerprint
+            target/release/build
+            target/release/deps
+            target/${{ matrix.target }}/release/.fingerprint
+            target/${{ matrix.target }}/release/build
+            target/${{ matrix.target }}/release/deps
+          key: cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ steps.cargo-context.outputs.rust }}-${{ hashFiles('rust-core/Cargo.toml', 'rust-core/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock') }}
       - run: pnpm run typecheck
       - run: pnpm test
       - run: pnpm run build
@@ -41,6 +95,10 @@ jobs:
       - run: node scripts/check-rust-parity.mjs "target/debug/migrate-fixture${{ runner.os == 'Windows' && '.exe' || '' }}"
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: pnpm exec tauri build --target ${{ matrix.target }} --bundles ${{ runner.os == 'Windows' && 'nsis' || 'dmg' }}
+      - name: Verify Apple Silicon binary architecture
+        if: inputs.apple_silicon_cross_source != ''
+        shell: bash
+        run: test "$(lipo -archs "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/opencode-config-migrator")" = arm64
       - uses: actions/upload-artifact@v4
         with:
           name: tauri-${{ matrix.target }}
