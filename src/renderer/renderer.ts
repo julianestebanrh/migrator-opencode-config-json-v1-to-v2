@@ -1,4 +1,4 @@
-import { diffLines } from "../core/diff";
+import { configDiff, diffRowMarker, reviewValueDiff, type DiffView, type PreviewRow } from "./property-diff";
 import { platform } from "./platform";
 import { Latest } from "./latest";
 import type { MigrationResult, ValueSource } from "../core/types";
@@ -94,6 +94,23 @@ function state(kind: "empty" | "ok" | "error", title: string, body?: string, det
   return box;
 }
 
+function propertyPath(path: readonly (string | number)[]) {
+  return path.map(key => typeof key === "number" ? `[${key}]` : /^[\w-]+$/.test(key) ? key : JSON.stringify(key)).join(" › ");
+}
+
+function diffRows(rows: PreviewRow[], view: DiffView = "json") {
+  const box = el("div", { class: view === "json" ? "diff" : view === "review" ? "diff multiline-diff review-diff" : "diff multiline-diff" });
+  for (const row of rows) {
+    if (row.type === "fold") {
+      box.append(el("div", { class: "dl fold", text: `${row.count} unchanged line${row.count === 1 ? "" : "s"}` }));
+    } else {
+      box.append(el("div", { class: `dl ${row.type}` },
+        el("span", { text: diffRowMarker(row.type, view) }), el("span", { text: row.text })));
+    }
+  }
+  return box;
+}
+
 function renderReview(res: MigrationResult | null, focus?: ChoiceFocus) {
   const v = views.review;
   const scroll = v.scrollTop;
@@ -137,9 +154,10 @@ function renderReview(res: MigrationResult | null, focus?: ChoiceFocus) {
   if (res.conflicts.length) {
     const list = el("div", { class: "conflict-list" });
     for (const conflict of res.conflicts) {
-      const path = conflict.path.map(key => /^[\w-]+$/.test(key) ? key : JSON.stringify(key)).join(" › ");
+      const path = propertyPath(conflict.path);
       const field = el("fieldset", { class: "conflict" }, el("legend", { text: path }));
       const options = el("div", { class: "conflict-options" });
+      const rows = reviewValueDiff(conflict.v2, conflict.v1);
       for (const value of ["v2", "v1"] as const) {
         const isV2 = value === "v2";
         const title = isV2 ? "Keep V2 value" : "Use V1 value";
@@ -160,11 +178,20 @@ function renderReview(res: MigrationResult | null, focus?: ChoiceFocus) {
         const choice = el("label", { class: "conflict-option" },
           el("span", { class: "conflict-label" }, radio, el("strong", { text: title }),
             ...(isV2 ? [el("span", { class: "choice-default", text: "Default" })] : []), selected),
-          el("pre", { text: JSON.stringify(conflict[value], null, 2) }),
+          ...(rows ? [] : [el("pre", { text: JSON.stringify(conflict[value], null, 2) })]),
         );
         options.append(choice);
       }
       field.append(options);
+      if (rows) {
+        const fullValues = el("details", { class: "full-values" }, el("summary", { text: "Show full values" }));
+        for (const value of ["v2", "v1"] as const) {
+          fullValues.append(el("div", { class: "full-value" },
+            el("strong", { text: value.toUpperCase() }),
+            el("pre", { text: String(conflict[value]) })));
+        }
+        field.append(el("p", { class: "diff-caption", text: "Changes from V2 to V1" }), diffRows(rows, "review"), fullValues);
+      }
       list.append(field);
     }
     v.append(el("section", { class: "group conflicts" }, el("h3", { text: "Choose which values to keep" }),
@@ -201,8 +228,6 @@ function renderResult(res: MigrationResult | null) {
   v.append(el("pre", { class: "code", text: res.output }));
 }
 
-const CONTEXT = 2;
-
 function renderDiff(res: MigrationResult | null) {
   const v = views.diff;
   v.replaceChildren();
@@ -215,30 +240,15 @@ function renderDiff(res: MigrationResult | null) {
     return;
   }
 
-  const lines = diffLines(res.baseline, res.output);
-  const keep = new Array<boolean>(lines.length).fill(false);
-  lines.forEach((l, i) => {
-    if (l.type === "same") return;
-    for (let k = Math.max(0, i - CONTEXT); k <= Math.min(lines.length - 1, i + CONTEXT); k++) keep[k] = true;
-  });
-
-  const box = el("div", { class: "diff" });
-  let hidden = 0;
-  const flush = () => {
-    if (hidden) box.append(el("div", { class: "dl fold", text: `${hidden} unchanged line${hidden === 1 ? "" : "s"}` }));
-    hidden = 0;
-  };
-  lines.forEach((l, i) => {
-    if (!keep[i]) {
-      hidden++;
-      return;
-    }
-    flush();
-    const sign = l.type === "add" ? "+" : l.type === "del" ? "−" : "";
-    box.append(el("div", { class: `dl ${l.type}` }, el("span", { text: sign }), el("span", { text: l.text })));
-  });
-  flush();
-  v.append(box);
+  const { properties, jsonRows } = configDiff(res.baseline, res.output);
+  for (const { path, rows } of properties) {
+    v.append(el("section", { class: "property-diff" },
+      el("h3", { text: propertyPath(path) }), diffRows(rows, "property")));
+  }
+  if (!properties.length || jsonRows.some(row => row.type === "add" || row.type === "del")) {
+    if (properties.length) v.append(el("h3", { class: "diff-caption", text: "Other JSON changes" }));
+    v.append(diffRows(jsonRows));
+  }
 }
 
 function setStatus(parts: Array<Node | string>, error = false) {

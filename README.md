@@ -9,7 +9,9 @@ Open or paste a V1 or mixed V1/V2 config and the result updates live:
 - **Review** lists every change as `old → new` key chips, and separates what *needs attention*
   (removed fields, manual follow-ups) from what was converted.
 - **V2 config** is the output, ready to copy or save.
-- **Diff** shows exactly what changed against your original.
+- **Diff** shows what changed against your original. When a multiline string changes at the same
+  property, its decoded line changes appear separately from the JSON overview, with two lines of context.
+  The overview summarizes multiline strings, including added or removed values; **V2 config** shows the full output.
 
 Saving suggests `<name>.v2.json(c)` next to the original. Overwriting an existing file first keeps a
 `.v1.bak` copy. Nothing leaves your machine: the app makes no network requests.
@@ -71,7 +73,7 @@ Behavior-preserving options (on the left pane, only applied when the file actual
 
 - **Idempotent.** Migrating the output again changes nothing, and a config that already works in V2 is reported as such.
 - **Mixed configs.** The migrator converts legacy fields, then fills gaps in the matching V2 objects. When both versions set the same value, the V2 setting wins regardless of key order. Unrelated settings stay in place.
-- **Value choices.** In Review, compare conflicting values after conversion and choose V1 or V2 for each property. V2 is selected by default; selecting V1 still uses the V2 property name. The V2 config and Diff tabs update before saving. For ordered permissions, you choose the effect of a matching action and resource, not the rule order.
+- **Value choices.** In Review, compare conflicting values after conversion and choose V1 or V2 for each property. Multiline strings show changed lines with context and a V1 or V2 label on each changed line. Expand **Show full values** to read either complete value. V2 is selected by default; selecting V1 still uses the V2 property name. The V2 config and Diff tabs update before saving. For ordered permissions, you choose the effect of a matching action and resource, not the rule order.
 - **Ordered permissions.** Tool defaults come first, then explicit V1 rules, then the V2 rules in their original order. A legacy rule is removed only when a later rule with the same action and resource covers every match. A wildcard allow does not always replace an earlier denial. This applies to global and per-agent rules.
 - **Lists with IDs.** Plugins and model variants are merged by package and variant ID, respectively. For other lists, an existing native list is kept unless the migration has a specific rule for that list.
 - **MCP transport conflicts.** If versions disagree on a server's transport, the native transport is kept. Only shared settings such as timeouts can be carried over, and the review shows a warning.
