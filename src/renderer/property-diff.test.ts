@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { migrateConfig } from "../src/core/migrate";
-import { configDiff, diffRowMarker, reviewValueDiff } from "../src/renderer/property-diff";
+import { migrateConfig } from "../core/migrate";
+import { configDiff, diffRowMarker, reviewValueDiff } from "./property-diff";
 
 const before = "hidden start\ncontext A\ncontext B\nold\ncontext C\ncontext D\nhidden end";
 const after = before.replace("old", "new");
