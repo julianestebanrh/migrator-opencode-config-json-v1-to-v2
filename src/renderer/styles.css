@@ -153,7 +153,7 @@ textarea.invalid { box-shadow: inset 3px 0 0 var(--del); }
 .choice-default { color: var(--ink-2); font-size: 11px; }
 .choice-state { display: none; margin-left: auto; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
 .conflict-option:has(input:checked) .choice-state { display: inline-block; background: var(--accent); color: var(--accent-ink); }
-.conflict-option pre {
+.conflict-option pre, .full-value pre {
   min-width: 0; margin: 0; padding: 8px; border-radius: 4px; max-height: 11em; overflow: auto;
   white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel); font: 12.5px/1.5 var(--mono);
 }
@@ -174,11 +174,26 @@ code.inline { padding: 0 5px; border-radius: 5px; background: var(--accent-soft)
 /* Result and diff */
 pre.code { margin: 0; font-size: 12.5px; line-height: 1.55; white-space: pre; tab-size: 2; }
 .diff { font: 12.5px/1.55 var(--mono); }
-.dl { display: grid; grid-template-columns: 22px 1fr; white-space: pre; padding-right: 8px; }
+.dl { display: grid; grid-template-columns: 22px minmax(0, 1fr); white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 8px; }
 .dl > span:first-child { text-align: center; color: var(--ink-3); user-select: none; }
 .dl.add { background: var(--add-bg); color: var(--add); }
 .dl.del { background: var(--del-bg); color: var(--del); }
 .dl.fold { color: var(--ink-3); background: var(--sunk); font-family: var(--sans); font-size: 12px; padding: 2px 0 2px 22px; display: block; }
+.multiline-diff {
+  border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
+}
+.multiline-diff .dl > span { min-height: 1lh; }
+.conflict .multiline-diff { max-height: 16rem; overflow: auto; }
+.review-diff .dl { grid-template-columns: 52px minmax(0, 1fr); }
+.review-diff .dl.fold { padding-left: 52px; }
+.review-diff .dl > span:first-child { color: var(--ink); font-weight: 600; }
+.diff-caption { margin: 10px 0 6px; color: var(--ink-2); font-size: 12px; font-weight: 600; }
+.property-diff { margin-bottom: 12px; }
+.property-diff h3 { margin: 0 0 6px; font: 600 12px/1.4 var(--mono); overflow-wrap: anywhere; }
+.full-values { margin-top: 8px; color: var(--ink-2); }
+.full-values summary { cursor: pointer; }
+.full-value { margin-top: 6px; }
+.full-value pre { margin-top: 4px; color: var(--ink); }
 
 /* Status bar */
 .status { min-height: 30px; padding: 6px 20px 10px; color: var(--ink-2); font-size: 12.5px; }

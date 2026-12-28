@@ -1,7 +1,7 @@
 {
   "name": "opencode-config-migrator",
   "productName": "OpenCode Config Migrator",
-  "version": "0.1.5",
+  "version": "0.1.7",
   "description": "Migrate opencode.json from the V1 to the native V2 format, following the official migration guide.",
   "main": "dist/main/main.js",
   "private": true,
