@@ -1,7 +1,7 @@
 mod unicode;
 
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 type Obj = Map<String, Value>;
 fn obj(v: &Value) -> Option<&Obj> {
@@ -11,7 +11,14 @@ fn has(v: &Value, k: &str) -> bool {
     obj(v).is_some_and(|o| o.contains_key(k))
 }
 fn empty() -> Value {
-    json!({})
+    Value::Object(Map::new())
+}
+fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    let mut map = Map::with_capacity(N);
+    for (key, value) in fields {
+        map.insert(key.to_owned(), value);
+    }
+    Value::Object(map)
 }
 fn put(v: &mut Value, k: &str, x: Value) {
     v.as_object_mut().unwrap().insert(k.into(), x);
@@ -38,6 +45,43 @@ fn entries(v: &Value) -> Vec<(String, Value)> {
         e.sort_by_key(|(k, _)| index_order(k));
     }
     e
+}
+enum OwnedEntries {
+    Insertion(serde_json::map::IntoIter),
+    Indexed(std::vec::IntoIter<(String, Value)>),
+}
+impl Iterator for OwnedEntries {
+    type Item = (String, Value);
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Insertion(entries) => entries.next(),
+            Self::Indexed(entries) => entries.next(),
+        }
+    }
+}
+fn into_entries(v: Value) -> OwnedEntries {
+    let Value::Object(map) = v else {
+        return OwnedEntries::Insertion(Map::new().into_iter());
+    };
+    if !map.keys().any(|key| might_be_index(key)) {
+        return OwnedEntries::Insertion(map.into_iter());
+    }
+    let mut entries: Vec<_> = map.into_iter().collect();
+    entries.sort_by_key(|(key, _)| index_order(key));
+    OwnedEntries::Indexed(entries.into_iter())
+}
+fn ordered_values_mut(map: &mut Obj, mut apply: impl FnMut(&str, &mut Value)) {
+    if !map.keys().any(|key| might_be_index(key)) {
+        for (key, value) in map.iter_mut() {
+            apply(key, value);
+        }
+        return;
+    }
+    let mut entries: Vec<_> = map.iter_mut().collect();
+    entries.sort_by_key(|(key, _)| index_order(key));
+    for (key, value) in entries {
+        apply(key, value);
+    }
 }
 fn child(p: &[String], k: &str) -> Vec<String> {
     let mut p = p.to_vec();
@@ -188,19 +232,24 @@ fn fmt(v: &Value) -> String {
     serialize_js(v, None, 0, &mut out);
     unicode::restore_json(out)
 }
-fn pretty(v: &Value) -> String {
-    let mut out = String::new();
+fn pretty(v: &Value, capacity: usize) -> String {
+    let mut out = String::with_capacity(capacity);
     serialize_js(v, Some(2), 0, &mut out);
     out.push('\n');
     unicode::restore_json(out)
 }
 fn unique(n: &[&str]) -> String {
-    let mut seen = HashSet::new();
-    n.iter()
-        .filter(|x| seen.insert(**x))
-        .copied()
-        .collect::<Vec<_>>()
-        .join(", ")
+    let mut out = String::new();
+    for (index, note) in n.iter().enumerate() {
+        if n[..index].contains(note) {
+            continue;
+        }
+        if index > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(note);
+    }
+    out
 }
 fn rekey(
     v: &mut Value,
@@ -210,20 +259,21 @@ fn rekey(
     merge: impl FnOnce(Value, Value) -> Value,
 ) {
     if old != new && has(v, new) {
-        let existing = v[new].clone();
+        let existing = std::mem::take(v.get_mut(new).expect("checked the native key"));
         remove(v, old);
-        put(v, new, merge(value, existing));
+        *v.get_mut(new).expect("native key retained") = merge(value, existing);
         return;
     }
-    let mut out = empty();
-    for (k, x) in entries(v) {
+    let mut out = Map::with_capacity(obj(v).map_or(0, Map::len));
+    let mut value = Some(value);
+    for (k, x) in into_entries(std::mem::take(v)) {
         if k == old {
-            put(&mut out, new, value.clone());
+            out.insert(new.to_owned(), value.take().expect("single object key"));
         } else {
-            put(&mut out, &k, x);
+            out.insert(k, x);
         }
     }
-    *v = out;
+    *v = Value::Object(out);
 }
 fn canon(s: &str) -> &str {
     match s {
@@ -282,35 +332,77 @@ impl<'a> Ctx<'a> {
         }
     }
     fn change(&mut self, p: &str, r: &str, m: &str) {
-        self.changes.push(json!({"path":p,"rule":r,"message":m}));
+        self.changes.push(record([
+            ("path", p.into()),
+            ("rule", r.into()),
+            ("message", m.into()),
+        ]));
     }
     fn warn(&mut self, p: &str, c: &str, m: &str) {
-        self.notices
-            .push(json!({"path":p,"severity":"warn","code":c,"message":m}));
+        self.notices.push(record([
+            ("path", p.into()),
+            ("severity", "warn".into()),
+            ("code", c.into()),
+            ("message", m.into()),
+        ]));
     }
     fn info(&mut self, p: &str, c: &str, m: &str) {
-        self.notices
-            .push(json!({"path":p,"severity":"info","code":c,"message":m}));
+        self.notices.push(record([
+            ("path", p.into()),
+            ("severity", "info".into()),
+            ("code", c.into()),
+            ("message", m.into()),
+        ]));
+    }
+    fn override_for(
+        &mut self,
+        p: &[impl AsRef<str>],
+        a: &Value,
+        b: &Value,
+        origin: &str,
+    ) -> Option<Value> {
+        if a.is_object() != b.is_object() || a.is_array() != b.is_array() {
+            return None;
+        }
+        if self.choices.is_none() && same(a, b) {
+            return None;
+        }
+        let mut id =
+            String::with_capacity(p.iter().map(|s| s.as_ref().len() + 3).sum::<usize>() + 2);
+        id.push('[');
+        for (index, segment) in p.iter().enumerate() {
+            if index > 0 {
+                id.push(',');
+            }
+            write_string(segment.as_ref(), &mut id);
+        }
+        id.push(']');
+        let id = unicode::restore_json(id);
+        if let Some(ch) = self.choices {
+            return ch.get(&id).cloned();
+        }
+        let conflict = record([
+            ("id", id.clone().into()),
+            (
+                "path",
+                Value::Array(p.iter().map(|key| key.as_ref().into()).collect()),
+            ),
+            ("v1", a.clone()),
+            ("v2", b.clone()),
+            ("selected", "v2".into()),
+            ("origin", origin.into()),
+        ]);
+        if let Some(&index) = self.conflict_index.get(&id) {
+            self.conflicts[index] = conflict;
+        } else {
+            self.conflict_index.insert(id, self.conflicts.len());
+            self.conflicts.push(conflict);
+        }
+        None
     }
     fn choose(&mut self, p: &[String], a: Option<&Value>, b: &Value, origin: &str) -> Value {
-        let Some(a) = a else { return b.clone() };
-        if a.is_object() != b.is_object() || a.is_array() != b.is_array() {
-            return b.clone();
-        }
-        let id = unicode::restore_json(serde_json::to_string(p).unwrap());
-        if let Some(ch) = self.choices {
-            return ch.get(&id).cloned().unwrap_or_else(|| b.clone());
-        }
-        if !same(a, b) {
-            let conflict = json!({"id":id,"path":p,"v1":a,"v2":b,"selected":"v2","origin":origin});
-            if let Some(&index) = self.conflict_index.get(&id) {
-                self.conflicts[index] = conflict;
-            } else {
-                self.conflict_index.insert(id, self.conflicts.len());
-                self.conflicts.push(conflict);
-            }
-        }
-        b.clone()
+        a.and_then(|a| self.override_for(p, a, b, origin))
+            .unwrap_or_else(|| b.clone())
     }
     fn merge(&mut self, p: &[String], a: &Value, b: &Value, origin: &str) -> Value {
         if a.is_object() && b.is_object() {
@@ -561,61 +653,65 @@ fn top_permissions(cfg: &mut Value, ctx: &mut Ctx) {
     );
 }
 fn merge_alias(ctx: &mut Ctx, path: &str, legacy: Value, native: Value, kind: &str) -> Value {
-    if !legacy.is_object() || !native.is_object() {
+    let Value::Object(mut native) = native else {
         return native;
+    };
+    if !legacy.is_object() {
+        return Value::Object(native);
     }
-    let mut out = empty();
-    for (k, v) in entries(&native) {
-        let n = if has(&legacy, &k) {
-            ctx.warn(
-                &format!("{path}.{k}"),
-                "v1-v2-conflict",
-                "Defined in both V1 and V2; missing fields are filled from V1.",
-            );
-            let target = p(&[path, &k]);
-            if kind == "agents" && legacy[&k].is_object() && v.is_object() {
-                let mut merged = empty();
-                for (key, b) in entries(&v) {
-                    let n = if has(&legacy[&k], &key) {
-                        let a = &legacy[&k][&key];
-                        if key == "permissions" && a.is_array() && b.is_array() {
-                            json!(merge_rules(
-                                a.as_array().unwrap().clone(),
-                                b.as_array().unwrap(),
-                                ctx,
-                                &child(&target, &key),
-                                "merge"
-                            ))
-                        } else {
-                            ctx.merge(&child(&target, &key), a, &b, "merge")
-                        }
-                    } else {
-                        b
+    ordered_values_mut(&mut native, |k, v| {
+        let Some(earlier) = legacy.get(k) else {
+            return;
+        };
+        ctx.warn(
+            &format!("{path}.{k}"),
+            "v1-v2-conflict",
+            "Defined in both V1 and V2; missing fields are filled from V1.",
+        );
+        if kind == "agents" {
+            if let (Some(a), Some(b)) = (earlier.as_object(), v.as_object_mut()) {
+                ordered_values_mut(b, |key, value| {
+                    let Some(previous) = a.get(key) else {
+                        return;
                     };
-                    put(&mut merged, &key, n);
-                }
-                for (key, a) in entries(&legacy[&k]) {
-                    if !has(&v, &key) {
-                        put(&mut merged, &key, a);
+                    if key == "permissions" && previous.is_array() && value.is_array() {
+                        *value = Value::Array(merge_rules(
+                            previous.as_array().unwrap().clone(),
+                            value.as_array().unwrap(),
+                            ctx,
+                            &p(&[path, k, key]),
+                            "merge",
+                        ));
+                    } else if previous.is_object() && value.is_object() {
+                        *value = ctx.merge(&p(&[path, k, key]), previous, value, "merge");
+                    } else if let Some(replacement) =
+                        ctx.override_for(&[path, k, key], previous, value, "merge")
+                    {
+                        *value = replacement;
+                    }
+                });
+                for (key, value) in a {
+                    if !b.contains_key(key) {
+                        b.insert(key.clone(), value.clone());
                     }
                 }
-                merged
-            } else if kind == "providers" {
-                merge_provider(ctx, &target, &legacy[&k], &v)
-            } else {
-                ctx.merge(&target, &legacy[&k], &v, "merge")
+                return;
             }
-        } else {
-            v
-        };
-        put(&mut out, &k, n);
-    }
-    for (k, v) in entries(&legacy) {
-        if !has(&native, &k) {
-            put(&mut out, &k, v);
+        }
+        if kind == "providers" {
+            *v = merge_provider(ctx, &p(&[path, k]), earlier, v);
+        } else if earlier.is_object() && v.is_object() {
+            *v = ctx.merge(&p(&[path, k]), earlier, v, "merge");
+        } else if let Some(replacement) = ctx.override_for(&[path, k], earlier, v, "merge") {
+            *v = replacement;
+        }
+    });
+    for (k, v) in into_entries(legacy) {
+        if !native.contains_key(&k) {
+            native.insert(k, v);
         }
     }
-    out
+    Value::Object(native)
 }
 fn fill_missing(a: &Value, b: &Value) -> Value {
     if !a.is_object() || !b.is_object() {
@@ -637,9 +733,9 @@ fn fill_missing(a: &Value, b: &Value) -> Value {
     }
     out
 }
-fn convert_agent(a: &Value, ctx: &mut Ctx, path: &str, legacy: bool, primary: bool) -> Value {
+fn convert_agent(a: Value, ctx: &mut Ctx, path: &str, legacy: bool, primary: bool) -> Value {
     if !a.is_object() {
-        return a.clone();
+        return a;
     }
     // A native agent with none of the legacy fields is already in V2 form.
     if !legacy
@@ -657,10 +753,11 @@ fn convert_agent(a: &Value, ctx: &mut Ctx, path: &str, legacy: bool, primary: bo
             "variant",
         ]
         .iter()
-        .any(|key| has(a, key))
+        .any(|key| has(&a, key))
     {
-        return a.clone();
+        return a;
     }
+    let a = &a;
     let name = path.split_once('.').map(|x| x.1).unwrap_or(path);
     let target = p(&["agents", name]);
     let mut out = empty();
@@ -711,13 +808,16 @@ fn convert_agent(a: &Value, ctx: &mut Ctx, path: &str, legacy: bool, primary: bo
     out
 }
 fn agents(cfg: &mut Value, ctx: &mut Ctx) {
-    if cfg["agents"].is_object() {
-        let mut out = empty();
-        for (name, a) in entries(&cfg["agents"]) {
-            let n = convert_agent(&a, ctx, &format!("agents.{name}"), false, false);
-            put(&mut out, &name, n);
-        }
-        put(cfg, "agents", out);
+    if let Some(agents) = cfg.get_mut("agents").and_then(Value::as_object_mut) {
+        ordered_values_mut(agents, |name, agent| {
+            *agent = convert_agent(
+                std::mem::take(agent),
+                ctx,
+                &format!("agents.{name}"),
+                false,
+                false,
+            );
+        });
     }
     let ha = has(cfg, "agent");
     let hm = has(cfg, "mode");
@@ -727,8 +827,8 @@ fn agents(cfg: &mut Value, ctx: &mut Ctx) {
     let mut converted = empty();
     if hm {
         if cfg["mode"].is_object() {
-            for (name, a) in entries(&cfg["mode"]) {
-                let n = convert_agent(&a, ctx, &format!("mode.{name}"), true, true);
+            for (name, a) in into_entries(std::mem::take(&mut cfg["mode"])) {
+                let n = convert_agent(a, ctx, &format!("mode.{name}"), true, true);
                 put(&mut converted, &name, n);
             }
         } else {
@@ -741,8 +841,8 @@ fn agents(cfg: &mut Value, ctx: &mut Ctx) {
     }
     if ha {
         if cfg["agent"].is_object() {
-            for (name, a) in entries(&cfg["agent"]) {
-                let n = convert_agent(&a, ctx, &format!("agent.{name}"), true, false);
+            for (name, a) in into_entries(std::mem::take(&mut cfg["agent"])) {
+                let n = convert_agent(a, ctx, &format!("agent.{name}"), true, false);
                 if converted[&name].is_object() && n.is_object() {
                     let mut prev = converted[&name].clone();
                     for (k, v) in entries(&n) {
@@ -1864,8 +1964,7 @@ fn info(cfg: &Value, ctx: &mut Ctx) {
         ctx.info("enabled_providers","provider-filters","Provider filters keep working in V1 syntax; V2 normalizes them into policies automatically.");
     }
 }
-fn convert<'a>(parsed: &Value, opts: &'a Value, choices: Option<&'a Value>) -> (Value, Ctx<'a>) {
-    let mut cfg = parsed.clone();
+fn convert<'a>(mut cfg: Value, opts: &'a Value, choices: Option<&'a Value>) -> (Value, Ctx<'a>) {
     let mut ctx = Ctx::new(opts, choices);
     renames(&mut cfg, &mut ctx);
     top_permissions(&mut cfg, &mut ctx);
@@ -2259,32 +2358,41 @@ pub fn migrate_config(text: &str, options: &Value, choices: &Value) -> Value {
     let Some(parsed) = parsed.filter(Value::is_object) else {
         return json!({"ok":false,"errors":[{"message":"The configuration root must be a JSON object.","line":1,"column":1}]});
     };
-    let baseline = pretty(&parsed);
-    let (default_cfg, mut default_ctx) = convert(&parsed, options, None);
+    let baseline = pretty(&parsed, source.len());
+    let has_choices = choices.as_object().is_some_and(|map| !map.is_empty());
+    // A source copy is needed only when an explicit choice can require replay.
+    let replay_source = has_choices.then(|| parsed.clone());
+    let (default_cfg, mut default_ctx) = convert(parsed, options, None);
     let mut selected = std::mem::take(&mut default_ctx.conflicts);
     let mut overrides = empty();
-    for c in &mut selected {
-        if choices
-            .get(c["id"].as_str().unwrap())
-            .and_then(Value::as_str)
-            == Some("v1")
-        {
-            put(c, "selected", json!("v1"));
-            put(&mut overrides, c["id"].as_str().unwrap(), c["v1"].clone());
+    if has_choices {
+        for c in &mut selected {
+            if choices
+                .get(c["id"].as_str().unwrap())
+                .and_then(Value::as_str)
+                == Some("v1")
+            {
+                put(c, "selected", "v1".into());
+                put(&mut overrides, c["id"].as_str().unwrap(), c["v1"].clone());
+            }
         }
     }
-    let (mut cfg, mut ctx) = if !entries(&overrides).is_empty() {
-        convert(&parsed, options, Some(&overrides))
+    let (mut cfg, mut ctx) = if overrides.as_object().is_some_and(|m| !m.is_empty()) {
+        convert(
+            replay_source.expect("an override requires a source"),
+            options,
+            Some(&overrides),
+        )
     } else {
         (default_cfg, default_ctx)
     };
-    let mut output = pretty(&cfg);
+    let mut output = pretty(&cfg, baseline.len());
     let migrated = output != baseline;
     if migrated {
         let before = ctx.changes.len();
         preserve(&mut cfg, &mut ctx);
         if ctx.changes.len() != before {
-            output = pretty(&cfg);
+            output = pretty(&cfg, output.len() + 128);
         }
     }
     info(&cfg, &mut ctx);
@@ -2295,7 +2403,15 @@ pub fn migrate_config(text: &str, options: &Value, choices: &Value) -> Value {
             "Comments are not preserved in the migrated file. Keep the original as a reference.",
         );
     }
-    json!({"ok":true,"output":output,"baseline":baseline,"changes":ctx.changes,"notices":ctx.notices,"conflicts":selected,"alreadyCompatible":!migrated})
+    record([
+        ("ok", true.into()),
+        ("output", output.into()),
+        ("baseline", baseline.into()),
+        ("changes", Value::Array(ctx.changes)),
+        ("notices", Value::Array(ctx.notices)),
+        ("conflicts", Value::Array(selected)),
+        ("alreadyCompatible", (!migrated).into()),
+    ])
 }
 
 /// Migrate a browser/CLI request. For ordinary Unicode, return a JSON object.
